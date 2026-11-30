@@ -58,6 +58,25 @@ export function unlinkErasedInk(entries, removed) {
   return entries.filter(entry=>!entry.strokes.some(id=>removed.has(id)));
 }
 
+export function updateChemistryPose(data, entries, epoch, fail) {
+  if (!data || typeof data!=='object' || Array.isArray(data) ||
+      !Object.keys(data).every(key=>['epoch','key','rotation'].includes(key)) ||
+      !Number.isSafeInteger(data.epoch) || !validId(data.key) || !Array.isArray(data.rotation) ||
+      data.rotation.length!==4 || !data.rotation.every(value=>Number.isFinite(value)&&Math.abs(value)<=1.01)) {
+    fail('invalid_chemistry');
+  }
+  if (data.epoch!==epoch) fail('stale_epoch');
+  const entry=entries.find(item=>item.key===data.key);
+  if (!entry) fail('missing_stroke');
+  const length=Math.hypot(...data.rotation);
+  if (!Number.isFinite(length) || length<.99 || length>1.01) fail('invalid_chemistry');
+  const rotation=data.rotation.map(value=>value/length);
+  // q and -q have the same orientation. Don't publish an extra room event.
+  if (entry.rotation && 1-Math.abs(rotation.reduce((dot,n,i)=>dot+n*entry.rotation[i],0))<=1e-9) return null;
+  entry.rotation=rotation;
+  return {epoch,key:data.key,rotation};
+}
+
 export function createPreviewRoom({onEvent = () => {}} = {}) {
   let token = null, epoch = 0, strokes = new Map(), pointCount = 0, chemistry = [];
   const fail = code => { throw Object.assign(new Error(code), {code}); };
@@ -79,6 +98,11 @@ export function createPreviewRoom({onEvent = () => {}} = {}) {
         const state = avatarState(body);
         if (!state) fail('invalid_avatar');
         return {ok:true,...state};
+      }
+      if (path === 'chemistry-pose') {
+        const change=updateChemistryPose(body,chemistry,epoch,fail);
+        if (change) onEvent({type:'chemistry-pose',peerId:token,...structuredClone(change)});
+        return {ok:true};
       }
       if (path === 'board') {
         const operation = boardOperation(body);

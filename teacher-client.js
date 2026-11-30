@@ -90,36 +90,49 @@ export class TeacherClient {
   async speech(text,{signal,requestId=crypto.randomUUID()}={}){
     if(!this.connected)throw new TeacherError('unauthorized','请先连接猫老师，再使用专属语音。');
     if(typeof text!=='string'||!text.trim()||[...text].length>4000)throw new TeacherError('invalid','这段文字过长，暂时无法朗读。');
-    const controller=new AbortController(),abort=()=>controller.abort(),requestToken=this.token;
-    signal?.addEventListener('abort',abort,{once:true});if(signal?.aborted)abort();
+    const controller=new AbortController(),abort=()=>controller.abort(),requestToken=this.token;let reader,accessRejected=false;
+    const cancelReader=()=>{void reader?.cancel().catch(()=>{});};
+    const ensureActive=()=>{
+      if(signal?.aborted||this.token!==requestToken)throw new TeacherError('cancelled','已停止这次朗读。');
+      if(controller.signal.aborted)throw new DOMException('Aborted','AbortError');
+    };
+    signal?.addEventListener('abort',abort,{once:true});controller.signal.addEventListener('abort',cancelReader,{once:true});
+    if(signal?.aborted)abort();this.voiceRequests.add(controller);
     const timer=setTimeout(abort,65000);
     try{
+      ensureActive();
       const response=await this.fetchRequest(this.origin+'/v1/speech',{method:'POST',credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer',redirect:'error',signal:controller.signal,
         headers:{'Content-Type':'application/json',Authorization:'Bearer '+requestToken},body:JSON.stringify({text,requestId})});
       if(!response.ok){
         let result={};try{result=await response.json();}catch{}
-        if(response.status===401&&this.token===requestToken)this.disconnect();
+        if(response.status===401){accessRejected=true;if(this.token===requestToken)this.disconnect();}
         throw new TeacherError(result.code||'voice_error',result.message||'专属语音暂时无法生成，文字回答已保留。');
       }
+      ensureActive();
       if(!(response.headers.get('content-type')||'').toLowerCase().startsWith('audio/'))throw new TeacherError('voice_error','语音服务没有返回可播放的音频。');
       const max=8*1024*1024;
       if(Number(response.headers.get('content-length'))>max){controller.abort();throw new TeacherError('voice_error','这段声音过长，文字回答已保留。');}
-      const reader=response.body?.getReader();let blob;
+      reader=response.body?.getReader();let blob;
       if(reader){
         const chunks=[];let size=0;
-        for(;;){const {value,done}=await reader.read();if(done)break;size+=value.byteLength;
+        for(;;){const {value,done}=await reader.read();ensureActive();if(done)break;size+=value.byteLength;
           if(size>max){await reader.cancel();throw new TeacherError('voice_error','这段声音过长，文字回答已保留。');}chunks.push(value);}
         blob=new Blob(chunks,{type:'audio/mpeg'});
       }else blob=await response.blob();
+      ensureActive();
       if(!blob.size||blob.size>max)throw new TeacherError('voice_error','语音服务没有返回可播放的音频。');
       if(this.token!==requestToken||signal?.aborted)throw new TeacherError('cancelled','连接已退出，已停止这次朗读。');
       return blob;
     }catch(error){
-      if(signal?.aborted)throw new TeacherError('cancelled','已停止这次朗读。');
+      if(accessRejected&&!signal?.aborted&&error instanceof TeacherError)throw error;
+      if(signal?.aborted||this.token!==requestToken)throw new TeacherError('cancelled','已停止这次朗读。');
       if(error instanceof TeacherError)throw error;
       if(controller.signal.aborted)throw new TeacherError('timeout','声音准备时间较长，文字回答已保留，请稍后再试。');
       throw new TeacherError('network','暂时无法连接语音服务，文字回答已保留。');
-    }finally{clearTimeout(timer);signal?.removeEventListener('abort',abort);}
+    }finally{
+      clearTimeout(timer);this.voiceRequests.delete(controller);signal?.removeEventListener('abort',abort);controller.signal.removeEventListener('abort',cancelReader);
+      void reader?.cancel().catch(()=>{});try{reader?.releaseLock();}catch{}controller.abort();
+    }
   }
   async speechStream(text,{signal,onChunk,requestId=crypto.randomUUID()}={}){
     if(!this.connected)throw new TeacherError('unauthorized','请先连接猫老师，再使用专属语音。');

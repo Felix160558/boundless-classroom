@@ -5,7 +5,8 @@ import {createRoomCast} from './room-cast.js?v=station-room-38';
 import {createRoomPointer} from './room-pointer.js?v=station-room-38';
 import {mountAppointment} from './appointment.js?v=medieval-lounge-40';
 import {mountRoomInvitation, roomCodeFromURL, roomServiceOrigin} from './room-invitation.js?v=trio-online-54';
-import {stationView} from './room-sky.js?v=frog-peer-74';
+import {stationView} from './room-sky.js?v=shared-ink-77';
+import {paintBoardStroke} from './xr-board-ink.js?v=shared-ink-77';
 import {createPreviewRoom, isPagesPreview, PREVIEW_NOTICE} from './preview-room.js?v=frog-seat-61';
 import {avatarPreference} from './avatar-preference.js?v=frog-seat-61';
 
@@ -51,7 +52,7 @@ let microphone = null, cameraStream = null, pollController = null, sequence = 0;
 const capturing = {audio:false,video:false};
 let stroke = null, pointerId = null, penColor = '#243447';
 let eraser = false, erasePath = null, inkTarget = null, inkRevision = 0, chemistry = [];
-let inkNoteUntil = 0;
+let inkNoteUntil = 0, xrDraft = null;
 const pendingPoses=new Map();
 let poseTimer=null, sendingPose=false;
 let online = false, clearBusy = false, uploadQueue = Promise.resolve(), pendingWrites = 0;
@@ -269,14 +270,6 @@ $('projection-toggle').addEventListener('click', () => {
   updateProjection();
 });
 
-function drawStroke(s, width, height) {
-  if (!s.points.length) return;
-  ctx.strokeStyle = s.color; ctx.fillStyle = s.color; ctx.lineWidth = s.width * Math.min(width,height) / 1000;
-  ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.beginPath();
-  s.points.forEach(([x,y], i) => i ? ctx.lineTo(x*width,y*height) : ctx.moveTo(x*width,y*height));
-  if (s.points.length === 1) { ctx.arc(s.points[0][0]*width,s.points[0][1]*height,ctx.lineWidth/2,0,Math.PI*2); ctx.fill(); }
-  else ctx.stroke();
-}
 function render() {
   if (frame !== null) return;
   frame = requestAnimationFrame(() => {
@@ -285,9 +278,11 @@ function render() {
     const width = Math.round(rect.width*ratio), height = Math.round(rect.height*ratio);
     if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
     ctx.clearRect(0,0,width,height);
-    board.values().forEach(s => drawStroke(s,width,height));
-    if (stroke) drawStroke(stroke,width,height);
-    $('board-hint').hidden = board.values().length > 0 || Boolean(stroke);
+    const strokes=board.values();
+    strokes.forEach(s=>paintBoardStroke(ctx,s,width,height));
+    if (stroke) paintBoardStroke(ctx,stroke,width,height);
+    if (xrDraft && !xrDraft.erase) paintBoardStroke(ctx,xrDraft,width,height);
+    $('board-hint').hidden = strokes.length > 0 || Boolean(stroke || xrDraft);
     workspace.dispatchEvent(new Event('board-ink'));
   });
 }
@@ -326,7 +321,7 @@ async function flushChemistryPose() {
   } finally { sendingPose=false; scheduleChemistryPose(70); }
 }
 workspace.addEventListener('room-chemistry-pose',event=>{
-  if (soloPreview || session?.role!=='teacher') return;
+  if (soloPreview || !session) return;
   const {key,rotation,final}=event.detail;
   if (!chemistry.some(item=>item.key===key)) return;
   pendingPoses.set(key,{rotation,epoch:board.epoch});
@@ -407,7 +402,11 @@ function setEraser(enabled) {
   $('eraser').setAttribute('aria-pressed',String(enabled));
   workspace.dataset.eraser=String(enabled);
 }
-function inkNote(text) { inkNoteUntil=performance.now()+3500; boardText(text); }
+function inkNote(text) {
+  inkNoteUntil=performance.now()+3500;
+  boardText(text);
+  workspace.dispatchEvent(new CustomEvent('room-xr-ink-notice',{detail:text}));
+}
 const aspect = () => canvas.clientWidth / canvas.clientHeight || 2.1;
 function addInkPoint(path, next) {
   const last = path.at(-1);
@@ -451,17 +450,22 @@ function addSelectedModel(target,id) {
   if (!stationView.ready) { inkNote('This browser cannot display the 3D classroom.'); return; }
   void queueBoard({chemistry:{key:crypto.randomUUID(),id,strokes:target.strokes}});
 }
-async function identifyInk(selected,ratio) {
-  if (!soloPreview && session?.role!=='teacher') { inkNote('The teacher opens 3D models.'); return; }
+async function identifyInk(selected,ratio,immersive=false) {
   cancelInkSelection();
   const ids=selected.map(ink=>ink.id);
   if (chemistry.some(item=>item.strokes.some(id=>ids.includes(id)))) { inkNote('Circle only ink that has no model yet.'); return; }
   if (chemistry.length>=3) { inkNote(errors.chemistry_full); return; }
   const target={g:generation,epoch:board.epoch,revision:inkRevision,strokes:ids};
   let result;
+  if (immersive) inkNote('Reading the formula…');
   try { result=await recognizeBoardMolecule(selected,ratio); } catch { result={text:'',ids:[]}; }
   if (!session || target.g!==generation || target.epoch!==board.epoch || target.revision!==inkRevision) return;
-  if (result.ids.length===1) { addSelectedModel(target,result.ids[0]); return; }
+  if (result.ids.length===1) {
+    addSelectedModel(target,result.ids[0]);
+    if (immersive) inkNote('Bringing the model into view…');
+    return;
+  }
+  if (immersive) {inkNote('Write the formula clearly and circle it again.');return;}
   inkTarget=target;
   $('ink-name').value=result.text;
   $('ink-correction-status').textContent='';
@@ -491,7 +495,7 @@ function point(event, clamp=false) {
 }
 workspace.addEventListener('pointerdown', e => {
   if (!session || e.altKey || (e.pointerType==='mouse' && e.button!==0)) return;
-  const chemKey=stationView.ready && (soloPreview || session.role==='teacher') && !eraser && !pointer.isEnabled() ? stationView.boardChemHit(e) : null;
+  const chemKey=stationView.ready && online && !eraser && !pointer.isEnabled() ? stationView.boardChemHit(e) : null;
   if (chemKey || (stationView.ready && !eraser && currentMolecule && online && session.role==='teacher' && stationView.hitModel(e))) {
     if (pointerId!==null || modelDrag) return;
     e.preventDefault();
@@ -545,15 +549,26 @@ function finishStroke(e) {
   const last=point(e,true);
   if (last && (trail || completed)) addInkPoint(trail || completed.points,last);
   cancelStroke();
+  commitInk(completed,trail,ratio);
+}
+function commitInk(completed,trail,ratio,immersive=false) {
   if (trail) {
     const erased=strokesAtEraser(trail,board.values(),ratio);
     for (let i=0;i<erased.length;i+=128) void queueBoard({erase:erased.slice(i,i+128)});
   } else if (completed) {
     const selected=selectCircledInk(completed.points,board.values(),ratio);
-    if (selected?.length && (soloPreview || session?.role==='teacher')) void identifyInk(selected,ratio);
+    if (selected?.length) void identifyInk(selected,ratio,immersive);
     else void queueBoard({stroke:completed});
   }
 }
+stationView.inkAllowed=()=>Boolean(session && online && !clearBusy && !pointer.isEnabled() && $('projection').hidden);
+workspace.addEventListener('room-xr-ink-draft',event=>{xrDraft=event.detail;render();});
+workspace.addEventListener('room-xr-ink-commit',event=>{
+  if (!stationView.inkAllowed()) return;
+  const {points,erase,aspect,color,width,immersive=true}=event.detail;
+  const completed=erase?null:{id:crypto.randomUUID(),points,color,width};
+  commitInk(completed,erase?points:null,aspect,immersive);
+});
 workspace.addEventListener('pointerup', finishStroke);
 workspace.addEventListener('pointercancel', finishStroke);
 workspace.addEventListener('lostpointercapture', finishStroke);
@@ -570,7 +585,7 @@ $('clear').addEventListener('click', async () => {
   if (!session || !online || clearBusy || !window.confirm(soloPreview ? 'Clear this preview whiteboard? This cannot be undone.' : 'Clear the shared whiteboard for everyone? This cannot be undone.')) return;
   clearBusy=true; $('clear').disabled=true; cancelStroke(); const g=generation;
   try { await uploadQueue; if (g!==generation) return; const cleared=await api('board',{epoch:board.epoch,clear:true});
-    if (g===generation && board.clear(cleared.epoch)) { cancelInkSelection(); updateChemistry([]); render(); } }
+    if (g===generation && board.clear(cleared.epoch)) { stationView.cancelInk(); cancelInkSelection(); updateChemistry([]); render(); } }
   catch(e) { if(g===generation) boardText(message(e)); }
   finally { if(g===generation) { clearBusy=false; $('clear').disabled=false; } }
 });
@@ -855,10 +870,11 @@ function applyEvent(event) {
   }
   else if(event.type==='chemistry-pose' && event.epoch===board.epoch) {
     if (chemistry.some(item=>item.key===event.key)) {
-      updateChemistry(chemistry.map(item=>item.key===event.key?{...item,rotation:event.rotation}:item));
+      chemistry=chemistry.map(item=>item.key===event.key?{...item,rotation:event.rotation}:item);
+      stationView.boardChemApplyPose(event.key,event.rotation);
     }
   }
-  else if(event.type==='board-clear') { if(board.clear(event.epoch)) { cancelStroke(); cancelInkSelection(); updateChemistry([]); render(); } }
+  else if(event.type==='board-clear') { if(board.clear(event.epoch)) { cancelStroke(); stationView.cancelInk(); cancelInkSelection(); updateChemistry([]); render(); } }
   else if(event.type==='molecule-state' && session.role==='student') showMolecule(event.molecule);
   else if(event.type==='pointer-state' && session.role==='student') pointer.show(event.pointer);
   else if(event.type==='presentation-state' && session.role==='student') {
@@ -867,7 +883,7 @@ function applyEvent(event) {
     showRemoteVideo();
   }
   else if(event.type==='resync') {
-    if (board.adoptSnapshot(event.epoch,event.board)) { cancelStroke(); cancelInkSelection(); updateChemistry(event.chemistry || []); render(); }
+    if (board.adoptSnapshot(event.epoch,event.board)) { cancelStroke(); stationView.cancelInk(); cancelInkSelection(); updateChemistry(event.chemistry || []); render(); }
     if (session.role==='student') {
       showMolecule(event.molecule);
       pointer.show(event.pointer);

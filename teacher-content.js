@@ -1,3 +1,5 @@
+import {normalizeBoardVisual} from './board-visual.js?v=graphic-board-75';
+
 // Small DOM-only Markdown renderer: model HTML and URLs are never executed.
 const inlinePattern=/(`[^`\n]+`|\\\([\s\S]*?\\\)|(?<!\\)\$(?!\s)(?:\\.|[^$\n])+?(?<!\s)\$(?!\d)|\*\*[^\n]+?\*\*|__[^\n]+?__|\*[^*\n]+?\*|(?<!\w)_[^_\n]+?_(?!\w)|!?\[[^\]\n]+\]\([^\n)]*\))/g;
 let mathEngine;
@@ -75,7 +77,10 @@ const trimText=(value,max)=>[...String(value).trim()].slice(0,max).join('');
 export function lessonNotes(reply,supplied){
   if(supplied&&typeof supplied.title==='string'&&Array.isArray(supplied.points)){
     const points=supplied.points.filter(p=>typeof p==='string'&&p.trim()&&!/\\|\*\*|```|<[^>]*>/.test(p)).slice(0,3).map(p=>trimText(p.replace(/\s+/g,' '),96));
-    if(points.length)return {title:/\\|<[^>]*>/.test(supplied.title)?'Key ideas':trimText(supplied.title.replace(/[*`#]/g,''),40),points};
+    if(points.length){
+      const visual=normalizeBoardVisual(supplied.visual);
+      return {title:/\\|<[^>]*>/.test(supplied.title)?'Key ideas':trimText(supplied.title.replace(/[*`#]/g,''),40),points,...(visual?{visual}:{})};
+    }
   }
   // An extractive fallback, never an extra paid call or an invented summary.
   const paragraphs=replyBlocks(reply).flatMap(block=>block.children?[inlinePlain(block.children)]:block.items?block.items.map(inlinePlain):[]);

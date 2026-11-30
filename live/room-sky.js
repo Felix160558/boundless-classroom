@@ -1,25 +1,30 @@
 import * as THREE from '../three.module.min.js';
 import {createSpaceSky} from '../space-sky.js?v=medieval-lounge-40';
-import {BOARD_DEPTH, createStationCabin} from './station-cabin.js?v=frog-peer-74';
+import {BOARD_DEPTH, createStationCabin} from './station-cabin.js?v=trio-classroom-50';
 import {createCastleLounge} from './castle-lounge.js?v=star-window-41';
 import {createLoungeMirror} from './lounge-mirror.js?v=frog-peer-74';
 import {createLoungeMirrorAvatar} from './lounge-mirror-avatar.js?v=frog-peer-74';
 
-import {createPreviewMolecules} from './preview-molecules.js?v=shared-classroom-43';
+import {createPreviewMolecules} from './preview-molecules.js?v=shared-ink-77';
+import {createPointerBoardInk,createXRBoardInk} from './xr-board-ink.js?v=shared-ink-77';
+import {createXRRoomMovement} from './xr-room-movement.js?v=xr-ink-76';
 import {createSharedSeating, seatPose, seatedView, SHARED_BOARD, SHARED_FLOOR, FURNITURE_INSET,
   SEATED_STUDENT_HEIGHT} from './shared-seating.js?v=frog-hair-73';
-import {createLocalStudentBody} from './student-vr-body.js?v=frog-peer-74';
+import {createLocalStudentBody} from './student-vr-body.js?v=xr-ink-76';
 import {createXRAvatarMenu} from './xr-avatar-menu.js?v=frog-seat-61';
 import {avatarPreference} from './avatar-preference.js?v=frog-seat-61';
 
 export const stationView = {
   ready:false,
+  inkAllowed:()=>false,
+  cancelInk:()=>{},
   boardPoint:()=>null,
   hitModel:()=>false,
   setPointer:()=>{},
   boardChemHit:()=>null,
   boardChemRotate:()=>{},
   boardChemFinish:()=>{},
+  boardChemApplyPose:()=>{},
 };
 
 const get = id => document.getElementById(id);
@@ -77,13 +82,13 @@ function startStation() {
   });
   let roomRole=workspace.dataset.roomRole || null;
   let roomSeat=workspace.dataset.seat || roomRole;
-  const canRotate=()=>roomRole!=='student';
+  const canRotate=()=>stationView.inkAllowed();
   const seating=createSharedSeating(cabin.group,()=>{needsFrame=true;});
   const avatarMenu=createXRAvatarMenu(scene,rig,()=>renderer.xr.getReferenceSpace(),()=>avatarPreference.current,
     avatar=>workspace.dispatchEvent(new CustomEvent('room-avatar-choice',{detail:avatar})),
     {unlocked:()=>avatarPreference.unlocked});
-  const chemistry=createPreviewMolecules(cabin.group,{rig,canRotate,onPose:(key,rotation,final=false)=>{
-    if (roomRole==='teacher') workspace.dispatchEvent(new CustomEvent('room-chemistry-pose',{detail:{key,rotation,final}}));
+  const chemistry=createPreviewMolecules(cabin.group,{rig,canRotate,boardReach:true,blocksInput:source=>xrInk.owns(source),onPose:(key,rotation,final=false)=>{
+    workspace.dispatchEvent(new CustomEvent('room-chemistry-pose',{detail:{key,rotation,final}}));
   }});
   const lounge=createCastleLounge(scene);
   const reduce=matchMedia('(prefers-reduced-motion: reduce)');
@@ -101,7 +106,7 @@ function startStation() {
   let preview=false, xrSession=null, xrSupported=false, opening=false, ownFullscreen=false;
   let yaw=0,pitch=0,drag=null,lastFrame=null,needsFrame=true,layoutRequest=null,xrAlign=false;
   let mirrorFocused=false;
-  let xrEyeAnchor=null, xrReferenceSpace=null;
+  let xrEyeAnchor=null, xrReferenceSpace=null, xrWalking=false;
   let lastHead=null,lastHeadAt=-Infinity;
   const xrUp=new THREE.Vector3(0,1,0);
   lounge.group.userData.requestRender=()=>{needsFrame=true;};
@@ -125,6 +130,35 @@ function startStation() {
     },
   });
 
+  const roomFloor=SHARED_FLOOR;
+  const movement=createXRRoomMovement({
+    rig,floor:roomFloor,walkingEyeHeight:1.45,
+    getBounds:()=>{
+      const surface=cabin.boardSurface();
+      const center=roomRole?0:surface?.x??0;
+      const halfWidth=Math.max(4.45,(surface?.width??0)*.5+1.12,Math.abs(center)+1.6);
+      return {minX:center-halfWidth,maxX:center+halfWidth,minZ:-4.74,maxZ:roomRole?1.85:1.24};
+    },
+    obstacles:[{minX:-.94,maxX:.94,minZ:-1.43,maxZ:-.49}],
+  });
+  const drawInk=detail=>workspace.dispatchEvent(new CustomEvent('room-xr-ink-draft',{detail}));
+  function finishInk(points,style,immersive) {
+    const surface=cabin.boardSurface();
+    if (!surface) return;
+    const detail={...style,points,immersive,aspect:surface.width/surface.height};
+    workspace.dispatchEvent(new CustomEvent('room-xr-ink-commit',{detail}));
+  }
+  const xrInk=createXRBoardInk(scene,{
+    rig,getSurface:()=>cabin.boardSurface(),canWrite:()=>inClassroom()&&stationView.inkAllowed(),
+    onDraft:drawInk,onStroke:(points,style)=>finishInk(points,style,true),
+  });
+  const pointerInk=createPointerBoardInk(container,{
+    canWrite:()=>preview&&!xrSession&&inClassroom()&&stationView.inkAllowed(),
+    point:event=>cabin.boardPoint(rayAt(event).ray),
+    onDraft:drawInk,onStroke:(points,style)=>finishInk(points,style,false),
+  });
+  workspace.addEventListener('room-xr-ink-notice',event=>xrInk.setNotice(event.detail));
+
   function localSeat() {
     if (!inClassroom()) return null;
     if (roomRole) {
@@ -139,7 +173,7 @@ function startStation() {
 
   function syncLocalBody() {
     const seat=localSeat();
-    if (seat) localBody.setSeat(seat);
+    if (seat&&!xrWalking) localBody.setSeat(seat);
     localBody.setVisible(Boolean(seat&&usesAvatarView()),{tracked:Boolean(xrSession)});
   }
 
@@ -151,7 +185,7 @@ function startStation() {
 
   function refreshAvatarView() {
     if (!xrSession) pose();
-    else if (!xrAlign && xrEyeAnchor && inClassroom()) {
+    else if (!xrWalking && !xrAlign && xrEyeAnchor && inClassroom()) {
       // Move the calibrated seat when the visible body changes. Preserve the
       // wearer's head orientation and real-world offset from the seat.
       eyeShift.fromArray(viewerSeat().position).sub(xrEyeAnchor);
@@ -163,8 +197,9 @@ function startStation() {
   }
 
   function resetXRSeat() {
-    xrAlign=true;
-    localBody.resetInput();
+    xrAlign=true;xrWalking=false;
+    movement.reset();xrInk.cancel();
+    syncLocalBody();localBody.resetInput();
   }
 
   function rayAt(event) {
@@ -289,7 +324,7 @@ function startStation() {
 
   function describePreview() {
     status.textContent=preview&&!xrSession
-      ? (inClassroom()&&canRotate()?'Drag the room to look around, or drag a molecule to turn it. Esc to return.':'Drag to look around. Press Esc to return.')
+      ? (inClassroom()&&canRotate()?'Drag to look. Hold Shift to write or circle. Esc to return.':'Drag to look around. Press Esc to return.')
       : '';
   }
 
@@ -313,7 +348,8 @@ function startStation() {
     rig.position.set(0,0,0);
     rig.rotation.set(0,0,0);
     xrAlign=false;
-    xrEyeAnchor=null;
+    xrEyeAnchor=null;xrWalking=false;
+    movement.reset();xrInk.attach(null);pointerInk.clear();
     localBody.resetInput();
     avatarMenu.attach(null);
     lastHead=null;lastHeadAt=-Infinity;
@@ -364,6 +400,7 @@ function startStation() {
         xrReferenceSpace=renderer.xr.getReferenceSpace();
         xrReferenceSpace?.addEventListener('reset',resetXRSeat);
         if (inClassroom()) {
+          xrInk.attach(session);
           chemistry.attachXR(session);
           avatarMenu.attach(session,viewerSeat());
         }
@@ -388,12 +425,14 @@ function startStation() {
       if (!surface.contains(event.target)||event.defaultPrevented||xrSession||drag||event.button!==0||preview!==immersiveOnly) return;
       if (event.target.closest('button,a,input,select,summary,dialog')) return;
       if ((surface===workspace&&!inClassroom())||(surface===lobby&&inClassroom())) return;
+      if (immersiveOnly&&pointerInk.begin(event)) return;
       const model=immersiveOnly&&inClassroom()&&canRotate()?chemistry.hitTest(rayAt(event)):null;
       drag={id:event.pointerId,x:event.clientX,y:event.clientY,model};
       surface.setPointerCapture(event.pointerId);
       surface.classList.add('is-looking');
     });
     surface.addEventListener('pointermove',event=>{
+      if (immersiveOnly&&pointerInk.move(event)) return;
       if (drag?.id!==event.pointerId) return;
       if (drag.model) chemistry.rotate(drag.model,(event.clientX-drag.x)*.018,(event.clientY-drag.y)*.018);
       else look((event.clientX-drag.x)*.0043,(event.clientY-drag.y)*.0043);
@@ -402,6 +441,7 @@ function startStation() {
     });
     for (const type of ['pointerup','pointercancel','lostpointercapture']) {
       surface.addEventListener(type,event=>{
+        if (immersiveOnly&&pointerInk.finish(event)) return;
         if (drag?.id!==event.pointerId) return;
         if (drag.model) chemistry.finish(drag.model);
         drag=null;surface.classList.remove('is-looking');
@@ -468,6 +508,8 @@ function startStation() {
   stationView.boardChemHit=event=>chemistry.hitTest(rayAt(event));
   stationView.boardChemRotate=(key,dx,dy)=>{chemistry.rotate(key,dx,dy);needsFrame=true;};
   stationView.boardChemFinish=key=>chemistry.finish(key);
+  stationView.boardChemApplyPose=(key,rotation)=>{chemistry.applyPose(key,rotation);needsFrame=true;};
+  stationView.cancelInk=()=>{xrInk.cancel();pointerInk.clear();};
   stationView.setPointer=state=>{cabin.setPointer(state);needsFrame=true;};
   stationView.ready=true;
   document.body.dataset.stationRendered='true';
@@ -501,6 +543,17 @@ function startStation() {
     sky.update(reduce.matches?0:elapsed);
     if (inClassroom()) {
       cabin.update(time,elapsed,preview);
+      if (refSpace&&!xrAlign) {
+        const walk=movement.update(xrFrame,refSpace,elapsed,{blocked:xrInk.writing||chemistry.grabbing});
+        if (walk?.standing) {
+          xrWalking=true;
+          localBody.setStandingPose({...walk,y:(localSeat()?.y??roomFloor-FURNITURE_INSET)+FURNITURE_INSET});
+        } else if (walk && xrWalking) {
+          xrWalking=false;
+          syncLocalBody();
+        }
+        xrInk.update(xrFrame,refSpace,elapsed);
+      }
       if (usesAvatarView()) localBody.update(time/1000,{
         frame:refSpace&&!xrAlign?xrFrame:null,
         referenceSpace:refSpace,

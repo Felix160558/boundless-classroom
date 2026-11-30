@@ -4,7 +4,7 @@ import {createMoleculeStage} from '../molecule-lesson.js?v=reservation-room-36';
 
 export const MAX_PREVIEW_MOLECULES = 4;
 
-export function createPreviewMolecules(parent, {rig,onPose=()=>{},canRotate=()=>true}) {
+export function createPreviewMolecules(parent, {rig,onPose=()=>{},canRotate=()=>true,blocksInput=()=>false,boardReach=false}) {
   const display = new THREE.Group();
   display.name = 'Whiteboard molecular display';
   display.visible = false;
@@ -36,11 +36,11 @@ export function createPreviewMolecules(parent, {rig,onPose=()=>{},canRotate=()=>
     const count = models.size;
     // In the headset the same display sits above the learner's desk, in
     // arm's reach. In the browser it sits nearer the lower half of the board.
-    const centerX = surface.shared ? 0 : immersive ? 0 : x*(1-.80/-z);
-    const centerY = surface.shared ? -.22 : immersive ? -.23 : y-height*.28;
-    const centerZ = surface.shared ? -2.70 : immersive ? -.63 : z+.80;
-    const targetRadius = immersive ? (count>2 ? .078 : .115) : Math.min(count>2?.30:.46,height*.19,width/(count*2.7));
-    const stride = immersive ? (count>2?.175:.255) : Math.min(.99,width*.80/count);
+    const centerX = boardReach ? x+width*.19 : surface.shared ? 0 : immersive ? 0 : x*(1-.80/-z);
+    const centerY = boardReach ? y-height*.23 : surface.shared ? -.22 : immersive ? -.23 : y-height*.28;
+    const centerZ = boardReach ? z+.55 : surface.shared ? -2.70 : immersive ? -.63 : z+.80;
+    const targetRadius = boardReach ? Math.min(.25,height*.13,width/(count*3.1)) : immersive ? (count>2 ? .078 : .115) : Math.min(count>2?.30:.46,height*.19,width/(count*2.7));
+    const stride = boardReach ? Math.min(.57,width*.39/count) : immersive ? (count>2?.175:.255) : Math.min(.99,width*.80/count);
     let index = 0;
     for (const entry of models.values()) {
       const offset = (index++-(count-1)*.5)*stride;
@@ -79,7 +79,7 @@ export function createPreviewMolecules(parent, {rig,onPose=()=>{},canRotate=()=>
       material.emissive.copy(material.color);
       material.emissiveIntensity = 0;
     }
-    return {id,holder,stage,radius,materials,target:new THREE.Quaternion(),heldBy:null,glow:0};
+    return {id,holder,stage,radius,materials,target:new THREE.Quaternion(),heldBy:null,dragging:false,glow:0};
   }
 
   function setModels(next) {
@@ -101,7 +101,7 @@ export function createPreviewMolecules(parent, {rig,onPose=()=>{},canRotate=()=>
     models.clear();
     for (const [key,item] of requested) {
       const entry=retained.get(key)||build(item.id);
-      if (item.rotation && (!canRotate() || !retained.has(key))) {
+      if (item.rotation && !entry.heldBy && !entry.dragging) {
         entry.target.fromArray(item.rotation).normalize();
         if (!retained.has(key)) entry.holder.quaternion.copy(entry.target);
       }
@@ -119,6 +119,7 @@ export function createPreviewMolecules(parent, {rig,onPose=()=>{},canRotate=()=>
   function rotate(key,dx,dy) {
     const entry = models.get(key);
     if (!canRotate() || !entry || !Number.isFinite(dx) || !Number.isFinite(dy)) return;
+    entry.dragging=true;
     entry.target.premultiply(rotation.setFromAxisAngle(yAxis,THREE.MathUtils.clamp(dx,-.55,.55)));
     entry.target.premultiply(rotation.setFromAxisAngle(xAxis,THREE.MathUtils.clamp(dy,-.55,.55))).normalize();
     onPose(key,entry.target.toArray());
@@ -126,7 +127,15 @@ export function createPreviewMolecules(parent, {rig,onPose=()=>{},canRotate=()=>
 
   function finish(key) {
     const entry=models.get(key);
-    if (entry && canRotate()) onPose(key,entry.target.toArray(),true);
+    if (!entry) return;
+    entry.dragging=false;
+    if (canRotate()) onPose(key,entry.target.toArray(),true);
+  }
+
+  function applyPose(key,next) {
+    const entry=models.get(key);
+    if (!entry || entry.heldBy || entry.dragging) return;
+    entry.target.fromArray(next).normalize();
   }
 
   function update(seconds,delta) {
@@ -176,7 +185,7 @@ export function createPreviewMolecules(parent, {rig,onPose=()=>{},canRotate=()=>
 
   function controllerDown(event) {
     const source = event.inputSource;
-    if (source.hand || source.targetRayMode!=='tracked-pointer') return;
+    if (source.hand || source.targetRayMode!=='tracked-pointer' || blocksInput(source)) return;
     const state = inputState(source);
     if (!state.buttons.size) state.begin = true;
     state.buttons.add(event.type);
@@ -249,12 +258,18 @@ export function createPreviewMolecules(parent, {rig,onPose=()=>{},canRotate=()=>
   }
 
   function updateXR(frame,referenceSpace) {
-    if (!session || !display.visible || !frame || !referenceSpace || !canRotate()) return;
+    if (!session || !display.visible || !frame || !referenceSpace) return;
+    if (!canRotate()) {forget();return;}
     rig.updateWorldMatrix(true,false);
     display.updateWorldMatrix(true,false);
     referenceToDisplay.copy(display.matrixWorld).invert().multiply(rig.matrixWorld);
     referenceRotation.setFromRotationMatrix(referenceToDisplay).normalize();
     for (const source of session.inputSources) {
+      if (blocksInput(source)) {
+        const state=sources.get(source);
+        if (state) { release(state); state.begin=false; state.pinching=true; if (state.tip) state.tip.visible=false; }
+        continue;
+      }
       if (source.hand) {
         const state = inputState(source);
         const joint = name => {
@@ -310,5 +325,5 @@ export function createPreviewMolecules(parent, {rig,onPose=()=>{},canRotate=()=>
     display.removeFromParent();
   }
 
-  return {layout,setModels,hitTest,rotate,finish,update,attachXR,updateXR,dispose};
+  return {layout,setModels,hitTest,rotate,finish,applyPose,update,attachXR,updateXR,dispose,get grabbing(){return [...sources.values()].some(state=>state.holding);}};
 }

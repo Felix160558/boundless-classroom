@@ -1,9 +1,9 @@
 import {respond} from './tutor.js';
 import {MOLECULE_CATALOG,englishShapeTerms} from './molecule-catalog.js?v=quiet-shape-31';
 import {resolveMoleculeIntent,suggestedMolecules} from './molecule-intent.js?v=quiet-shape-31';
-import {teacher} from './teacher-client.js?v=quiet-input-33';
+import {teacher} from './teacher-client.js?v=pico-prep-20261130';
 import {createTeacherVoice} from './teacher-voice.js?v=quiet-shape-31';
-import {renderTeacherReply,lessonNotes} from './teacher-content.js?v=gentle-board-13';
+import {renderTeacherReply,lessonNotes} from './teacher-content.js?v=graphic-board-75';
 import {createAttachments,appendAttachmentImages} from './attachments.js?v=quiet-input-33';
 import {avatarPreference} from './live/avatar-preference.js?v=frog-seat-61';
 
@@ -34,13 +34,17 @@ function syncTeacherLearningState(){
 const lessonBoards=new Map();
 function syncBoard(){
   const saved=lessonBoards.get('free');
-  const notes=saved?{title:englishShapeTerms(saved.title),points:saved.points.map(englishShapeTerms)}:null;
+  const notes=saved?{...saved,title:englishShapeTerms(saved.title),points:saved.points.map(englishShapeTerms)}:null;
   const accessible=$('#whiteboard-notes');
   accessible.hidden=currentMode==='home'||!notes;
   if(notes){
     const title=document.createElement('h3');title.textContent=notes.title;
     const list=document.createElement('ul');for(const point of notes.points){const item=document.createElement('li');item.textContent=point;list.append(item);}
     accessible.replaceChildren(title,list);
+    if(notes.visual){
+      const description=document.createElement('p');
+      description.textContent=notes.visual.alt;accessible.append(description);
+    }
   }else accessible.replaceChildren();
   if(currentMode!=='home'&&notes)space?.setLesson(notes);
   else if(currentMode==='classroom')space?.setBoard('Stay curious.','Every question is a beginning.');
@@ -112,6 +116,7 @@ function addMessage(who,text,mine=false,rich=false){
 }
 function teacherLabel(){return teacher.configured?'猫老师 · AI':'猫老师 · 离线示例';}
 function greeting(){
+  space?.clearBoardInk();
   attachments?.clear();
   molecularScene={ids:[],dipole:false};modelOffer=null;syncMolecularScene();
   learningRest='idle';cancelReadAloud();syncTeacherLearningState();
@@ -466,7 +471,7 @@ function fallback(message){
 const sceneStartupTimer=setTimeout(()=>{
   if(!space)fallback('三维教室资源载入较慢，可刷新重试。仍可使用文字课堂和真人教室。');
 },45000);
-import('./space-scene.js?v=frog-peer-74').then(async({createSpace})=>{
+import('./space-scene.js?v=shared-ink-77').then(async({createSpace})=>{
   clearTimeout(sceneStartupTimer);
   space=createSpace($('#universe'),(state,detail)=>{
     if(state==='ready'){

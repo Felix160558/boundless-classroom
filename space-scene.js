@@ -2,9 +2,14 @@ import * as THREE from './three.module.min.js';
 import {createCatTeacher} from './cat-teacher.js?v=teacher-face-53';
 import {createMoleculeStage} from './molecule-lesson.js?v=quiet-shape-31';
 import {createSpaceSky} from './space-sky.js?v=medieval-lounge-40';
-import {createLocalStudentBody} from './live/student-vr-body.js?v=frog-peer-74';
+import {createLocalStudentBody} from './live/student-vr-body.js?v=xr-ink-76';
 import {createXRAvatarMenu} from './live/xr-avatar-menu.js?v=frog-seat-61';
 import {avatarPreference} from './live/avatar-preference.js?v=frog-seat-61';
+import {drawBoardVisual} from './whiteboard-art.js?v=graphic-board-75';
+import {createXRRoomMovement} from './live/xr-room-movement.js?v=xr-ink-76';
+import {createPointerBoardInk,createXRBoardInk,paintBoardStroke} from './live/xr-board-ink.js?v=shared-ink-77';
+import {createLocalChemistryBoard} from './live/local-chemistry-board.js?v=xr-ink-76';
+import {createPreviewMolecules} from './live/preview-molecules.js?v=shared-ink-77';
 
 const TAU = Math.PI * 2;
 
@@ -33,7 +38,10 @@ export function createSpace(container, onState=()=>{}) {
   let molecularState={ids:[],dipole:false},moleculeDragging=false;
   let mode='home',zoom=1,dragX=0,dragY=0,pointerX=0,pointerY=0;
   let moving=false,lastX=0,lastY=0,lastTime=0,frameTime=0,session=null,openingXR=false,xrAvatarMenu=null;
+  const seatedMenuView=()=>({position:seatPosition.toArray(),yaw:-seatBaseYaw});
   let boardTitle='Stay curious.', boardSubtitle='Every question is a beginning.',boardLesson=null;
+  let writingView=false,xrDraft=null,xrWalking=false;
+  const boardSurface={x:0,y:2.24,z:-2.738,width:5.42,height:2.46};
   const desiredPosition=new THREE.Vector3(),desiredTarget=new THREE.Vector3(),target=new THREE.Vector3(0,1,0);
   const materials={
     deck:new THREE.MeshPhysicalMaterial({color:0xc5c7c3,roughness:.29,metalness:.38,clearcoat:.35,clearcoatRoughness:.3}),
@@ -107,11 +115,43 @@ export function createSpace(container, onState=()=>{}) {
   const boardTexture=new THREE.CanvasTexture(boardCanvas);boardTexture.colorSpace=THREE.SRGBColorSpace;
   const boardMaterial=new THREE.MeshBasicMaterial({map:boardTexture,toneMapped:false});
   box(5.55,2.6,.11,materials.dark,0,2.24,-2.8);
-  const board=mesh(new THREE.PlaneGeometry(5.42,2.46),boardMaterial,room,0,2.24,-2.738);
+  const board=mesh(new THREE.PlaneGeometry(boardSurface.width,boardSurface.height),boardMaterial,room,
+    boardSurface.x,boardSurface.y,boardSurface.z);
+  const xrInk=createXRBoardInk(scene,{
+    rig,getSurface:()=>boardSurface,canWrite:()=>mode==='vr',language:'zh',
+    onFocus:focused=>{if(!focused)setWritingView(false);},
+    onInteract:()=>setWritingView(true),
+    onDraft:draft=>{xrDraft=draft;drawBoard();},
+    onStroke:(points,style)=>{void commitBoardInk(points,style);},
+  });
+  const inkModels=createPreviewMolecules(room,{rig,boardReach:true,blocksInput:source=>xrInk.owns(source)});
+  const chemistryNotes={
+    recognizing:'正在识别分子式…',added:'伸手抓住模型，就能转动观察。',
+    no_match:'请写清分子式，再圈一次。',ambiguous:'请把名称写得更具体，再圈一次。',
+    ink_already_linked:'这组笔迹已经生成了模型。',chemistry_full:'先擦掉一组分子式，再生成模型。',
+    board_full:'白板已满，可以用橡皮清理。',
+  };
+  const localBoard=createLocalChemistryBoard({
+    onChange:({models})=>{inkModels.setModels(models);drawBoard();},
+    onNotice:({code})=>xrInk.setNotice(chemistryNotes[code]),
+  });
+  function setWritingView(enabled){
+    if(writingView===enabled)return;
+    writingView=enabled;drawBoard();
+  }
+  function commitBoardInk(points,style){
+    return localBoard.applyStroke(points,{...style,aspect:boardSurface.width/boardSurface.height});
+  }
   for(const x of [-1.9,1.9])box(.065,1.1,.08,materials.edge,x,.62,-2.8);
   box(5.5,.04,.2,materials.white,0,.92,-2.7);
   function drawBoard(){
     const c=boardCtx;c.fillStyle='#e6e7df';c.fillRect(0,0,1536,720);
+    if(writingView){
+      for(const stroke of localBoard.strokes)paintBoardStroke(c,stroke,1536,720);
+      if(xrDraft&&!xrDraft.erase)paintBoardStroke(c,xrDraft,1536,720);
+      boardTexture.needsUpdate=true;
+      return;
+    }
     c.fillStyle='#6c776e';c.font='22px Arial';c.textAlign='left';c.fillText('BOUNDLESS CLASSROOM',86,84);
     c.textAlign='right';c.fillText('001',1450,84);
     c.strokeStyle='#a9b2a5';c.lineWidth=1;c.beginPath();c.moveTo(86,118);c.lineTo(1450,118);c.stroke();
@@ -119,13 +159,21 @@ export function createSpace(container, onState=()=>{}) {
       c.fillStyle='#303b37';c.textAlign='left';let size=56;
       do{c.font=size+'px Arial, sans-serif';size-=2;}while(c.measureText(boardLesson.title).width>1310&&size>=34);
       c.fillText(boardLesson.title,100,214);
-      c.font='40px Arial, sans-serif';
-      const rows=boardLesson.points.map(point=>wrapBoardText(point,1250,2));
-      const height=rows.reduce((sum,lines)=>sum+lines.length*46,0)+(rows.length-1)*20;
-      let y=282+Math.max(0,(300-height)/2)+34;
+      const visual=boardLesson.visual;
+      if(visual)drawBoardVisual(c,visual,100,254,752,338);
+      const textX=visual?927:145,lineHeight=visual?44:46;
+      c.font=(visual?36:40)+'px Arial, sans-serif';
+      const rows=boardLesson.points.map(point=>wrapBoardText(point,visual?505:1250,visual?3:2));
+      const height=rows.reduce((sum,lines)=>sum+lines.length*lineHeight,0)+(rows.length-1)*20;
+      if(visual&&height>300){
+        c.font='32px Arial, sans-serif';
+        for(let i=0;i<rows.length;i++)rows[i]=wrapBoardText(boardLesson.points[i],505,2);
+      }
+      const textHeight=rows.reduce((sum,lines)=>sum+lines.length*lineHeight,0)+(rows.length-1)*20;
+      let y=282+Math.max(0,(300-textHeight)/2)+34;
       for(const lines of rows){
-        c.fillStyle='#b19a75';c.beginPath();c.arc(114,y-13,5,0,Math.PI*2);c.fill();
-        c.fillStyle='#45514a';for(const line of lines){c.fillText(line,145,y);y+=46;}y+=20;
+        c.fillStyle='#b19a75';c.beginPath();c.arc(textX-31,y-13,5,0,Math.PI*2);c.fill();
+        c.fillStyle='#45514a';for(const line of lines){c.fillText(line,textX,y);y+=lineHeight;}y+=20;
       }
     }else{
       c.textAlign='center';c.fillStyle='#303b37';c.font='72px Georgia';c.fillText(boardTitle,768,338);
@@ -160,11 +208,18 @@ export function createSpace(container, onState=()=>{}) {
   mesh(desktopGeometry,new THREE.MeshPhysicalMaterial({color:0xc9c9b7,roughness:.43,clearcoat:.25,clearcoatRoughness:.32}),table);
   for(const x of [-.76,.76])for(const z of [-.32,.32])box(.04,.82,.04,materials.edge,x,.49,z,table);
   const chair=new THREE.Group();chair.position.set(.8,0,2.06);room.add(chair);
+  const seat={x:chair.position.x,y:chair.position.y,z:chair.position.z,yaw:chair.rotation.y};
+  const deckHeight=floor.position.y+.065;
+  const movement=createXRRoomMovement({
+    rig,floor:deckHeight,walkingEyeHeight:1.45,
+    roomBounds:{minX:-4.35,maxX:4.35,minZ:-2.68,maxZ:3.25},
+    obstacles:[{minX:table.position.x-w,maxX:table.position.x+w,minZ:table.position.z-d,maxZ:table.position.z+d}],
+  });
   const studentBody=createLocalStudentBody(room,{
     onChange:alignStudentEyes,
     onError:(_,phase)=>onState('student-body-error',phase),
   });
-  studentBody.setSeat({x:chair.position.x,y:chair.position.y,z:chair.position.z,yaw:chair.rotation.y});
+  studentBody.setSeat(seat);
   studentBody.setAppearance(avatarPreference.current);
   studentBody.eyePosition(seatPosition);
   avatarPreference.subscribe(avatar=>{
@@ -249,9 +304,6 @@ export function createSpace(container, onState=()=>{}) {
     teacherSpot.rotation.y=seated?Math.atan2(seatPosition.x-teacherSpot.position.x,seatPosition.z-teacherSpot.position.z)-.25:0;
     teacherMarker.position.set(seated?-2.2:-2.6,.104,seated?-1.05:.9);
   }
-
-  const spaceSky=createSpaceSky(scene,{compact:container.clientWidth<650});
-
   function seatLook(yaw,pitch,out){
     return out.set(Math.sin(yaw)*Math.cos(pitch),Math.sin(pitch),-Math.cos(yaw)*Math.cos(pitch)).add(seatPosition);
   }
@@ -296,7 +348,7 @@ export function createSpace(container, onState=()=>{}) {
     seatYaw=desiredSeatYaw;seatPitch=desiredSeatPitch;camera.lookAt(target);
   }
   function alignStudentEyes(){
-    if(mode!=='vr')return;
+    if(mode!=='vr'||xrWalking)return;
     studentBody.eyePosition(nextSeatPosition);
     if(renderer.xr.isPresenting&&!xrSeatPending){
       rig.position.add(nextSeatPosition).sub(seatPosition);
@@ -318,11 +370,33 @@ export function createSpace(container, onState=()=>{}) {
     camera.updateMatrixWorld();room.updateMatrixWorld(true);teacherRay.setFromCamera(pointerNdc,camera);
     return teacherRay;
   }
+  const pointerBoard=new THREE.Plane(new THREE.Vector3(0,0,1),-boardSurface.z);
+  const pointerPosition=new THREE.Vector3();
+  const pointerInk=createPointerBoardInk(canvas,{
+    canWrite:()=>mode==='vr'&&!session,
+    point:event=>{
+      const ray=pointerRay(event).ray;
+      if (ray.direction.z>=0) return null;
+      const point=ray.intersectPlane(pointerBoard,pointerPosition);
+      if (!point) return null;
+      const x=.5+(point.x-boardSurface.x)/boardSurface.width,y=.5-(point.y-boardSurface.y)/boardSurface.height;
+      return x>=0&&x<=1&&y>=0&&y<=1?[x,y]:null;
+    },
+    onDraft:draft=>{xrDraft=draft;if(draft)setWritingView(true);drawBoard();},
+    onStroke:(points,style)=>{void commitBoardInk(points,style);},
+  });
+  let mouseInkModel=null;
   function hitsTeacher(e,precise=false){return teacher.hitTest(pointerRay(e),precise);}
   function hitsMolecule(e){
     return molecularState.ids.length>0&&mode!=='home'&&moleculeStage.hitTest(pointerRay(e));
   }
   function pointerDown(e){
+    if(!touches.size&&pointerInk.begin(e))return;
+    const key=!touches.size&&mode==='vr'?inkModels.hitTest(pointerRay(e)):null;
+    if(key&&e.button===0&&!mouseInkModel){
+      mouseInkModel={key,id:e.pointerId,x:e.clientX,y:e.clientY};
+      canvas.setPointerCapture(e.pointerId);return;
+    }
     tapCandidate=touches.size===0?{id:e.pointerId,x:e.clientX,y:e.clientY,cancelled:false}:null;
     moleculeDragging=touches.size===0&&hitsMolecule(e);
     hovered=false;
@@ -331,6 +405,11 @@ export function createSpace(container, onState=()=>{}) {
     if(touches.size===2){const p=[...touches.values()];previousPinch=Math.hypot(p[0].x-p[1].x,p[0].y-p[1].y);}
   }
   function pointerMove(e){
+    if(pointerInk.move(e))return;
+    if(mouseInkModel?.id===e.pointerId){
+      inkModels.rotate(mouseInkModel.key,(e.clientX-mouseInkModel.x)*.018,(e.clientY-mouseInkModel.y)*.018);
+      mouseInkModel.x=e.clientX;mouseInkModel.y=e.clientY;return;
+    }
     const rect=canvas.getBoundingClientRect();pointerX=(e.clientX-rect.left)/rect.width-.5;pointerY=(e.clientY-rect.top)/rect.height-.5;
     if(!moving){
       const overMolecule=e.pointerType!=='touch'&&hitsMolecule(e);
@@ -354,18 +433,25 @@ export function createSpace(container, onState=()=>{}) {
     lastX=e.clientX;lastY=e.clientY;pose();
   }
   function pointerUp(e){
+    if(pointerInk.finish(e))return;
+    if(mouseInkModel?.id===e.pointerId){inkModels.finish(mouseInkModel.key);mouseInkModel=null;return;}
+    if(e.type==='lostpointercapture')return;
     const tap=e.type==='pointerup'&&tapCandidate?.id===e.pointerId&&!tapCandidate.cancelled&&touches.size===1;
     const wasMoleculeDragging=moleculeDragging;
     touches.delete(e.pointerId);moving=touches.size>0;previousPinch=0;tapCandidate=null;
     if(!moving)moleculeDragging=false;
     if(moving){const remaining=touches.values().next().value;lastX=remaining.x;lastY=remaining.y;}
-    if(tap&&!wasMoleculeDragging&&hitsTeacher(e,true))teacher.react('tap');
+    if(tap&&!wasMoleculeDragging&&hitsTeacher(e,true)){
+      teacher.react('tap');
+      hovered=e.pointerType!=='touch';
+      hoverStarted=Infinity;
+    }
     canvas.style.cursor='grab';
   }
   function wheel(e){if(mode==='home')return;e.preventDefault();if(mode==='vr')return;zoom=THREE.MathUtils.clamp(zoom+e.deltaY*.0005,.6,1.65);pose();}
   canvas.style.cursor='grab';canvas.addEventListener('pointerdown',pointerDown);canvas.addEventListener('pointermove',pointerMove);
   canvas.addEventListener('pointerleave',()=>{hovered=false;});
-  canvas.addEventListener('pointerup',pointerUp);canvas.addEventListener('pointercancel',pointerUp);
+  canvas.addEventListener('pointerup',pointerUp);canvas.addEventListener('pointercancel',pointerUp);canvas.addEventListener('lostpointercapture',pointerUp);
   canvas.addEventListener('wheel',wheel,{passive:false});
   canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();onState('lost');});
   canvas.addEventListener('webglcontextrestored',()=>onState('restored'));
@@ -385,6 +471,8 @@ export function createSpace(container, onState=()=>{}) {
   function setMode(next){
     if(next===mode){pose();return;}
     const wasSeated=mode==='vr';mode=next;zoom=1;dragX=dragY=0;
+    inkModels.layout(mode==='vr'?boardSurface:null);
+    if(mode!=='vr'){pointerInk.clear();mouseInkModel=null;setWritingView(false);}
     if(mode==='vr'){seatBaseYaw=container.clientWidth<650?-.45:-.245;room.position.y=0;}
     studentBody.setVisible(mode==='vr',{tracked:Boolean(session)});
     if(mode==='classroom')studentBody.preload();
@@ -397,7 +485,7 @@ export function createSpace(container, onState=()=>{}) {
     if(wasSeated||mode==='vr')snapView();
   }
   function setBoard(title,subtitle){boardLesson=null;boardTitle=title;boardSubtitle=subtitle;drawBoard();}
-  function setLesson(notes){boardLesson={title:notes.title,points:notes.points.slice(0,3)};drawBoard();}
+  function setLesson(notes){boardLesson={title:notes.title,points:notes.points.slice(0,3),visual:notes.visual};drawBoard();}
   function setMolecularScene(next={}){
     const starting=molecularState.ids.length===0;
     const ids=moleculeStage.setModels(next.ids||[],{dipole:next.dipole===true});
@@ -446,10 +534,25 @@ export function createSpace(container, onState=()=>{}) {
         room.position.y=reduceMotion.matches?0:Math.sin(time*.00035)*.045;
       }
     }else room.position.y=0;
+    inkModels.update(time/1000,dt);
+    if(referenceSpace&&!xrSeatPending&&mode==='vr'){
+      const walk=movement.update(xrFrame,referenceSpace,dt,{blocked:xrInk.writing||inkModels.grabbing});
+      if(walk?.standing){
+        xrWalking=true;
+        studentBody.setStandingPose({...walk,y:deckHeight});
+      }else if(walk&&xrWalking){
+        xrWalking=false;
+        studentBody.setSeat(seat);
+      }
+      xrInk.update(xrFrame,referenceSpace,dt);
+      inkModels.updateXR(xrFrame,referenceSpace);
+    }
     if(mode==='vr')studentBody.update(time/1000,{
       frame:xrSeatPending?null:xrFrame,referenceSpace,rig,dt,
     });
-    if(referenceSpace&&!xrSeatPending)xrAvatarMenu?.update(xrFrame,referenceSpace);
+    if(referenceSpace&&!xrSeatPending){
+      xrAvatarMenu?.update(xrFrame,referenceSpace);
+    }
     renderer.render(scene,camera);
   });
   async function immersiveSupported(){if(!isSecureContext||!navigator.xr)return false;try{return await navigator.xr.isSessionSupported('immersive-vr');}catch{return false;}}
@@ -463,14 +566,34 @@ export function createSpace(container, onState=()=>{}) {
       const active=await navigator.xr.requestSession('immersive-vr',{optionalFeatures:['hand-tracking']});
       if(mode!=='vr'){await active.end();return;}
       session=active;
+      pointerInk.clear();setWritingView(false);
       xrSeatPending=true;
       studentBody.setVisible(true,{tracked:true});
       let referenceSpace=null;
-      const resetSeat=()=>{xrSeatPending=true;studentBody.resetInput();};
+      const targetMatrix=new THREE.Matrix4();
+      function selectTeacher(event){
+        if(xrSeatPending||!referenceSpace||active.visibilityState!=='visible'||!event.inputSource?.targetRaySpace||xrInk.owns(event.inputSource))return;
+        const targetPose=event.frame.getPose(event.inputSource.targetRaySpace,referenceSpace);
+        if(!targetPose)return;
+        rig.updateWorldMatrix(true,false);
+        targetMatrix.fromArray(targetPose.transform.matrix).premultiply(rig.matrixWorld);
+        teacherRay.ray.origin.setFromMatrixPosition(targetMatrix);
+        teacherRay.ray.direction.set(0,0,-1).transformDirection(targetMatrix);
+        if(xrAvatarMenu?.hitTest(teacherRay))return;
+        if(teacher.hitTest(teacherRay,true)&&!moleculeStage.hitTest(teacherRay))teacher.react('tap');
+      }
+      const resetSeat=()=>{
+        xrSeatPending=true;xrWalking=false;movement.reset();xrInk.cancel();
+        studentBody.setSeat(seat);studentBody.resetInput();
+      };
+      // Read the menu hit before its own selection handler opens or closes it.
+      active.addEventListener('select',selectTeacher,true);
       function restoreSeat(){
         referenceSpace?.removeEventListener('reset',resetSeat);
+        active.removeEventListener('select',selectTeacher,true);
         xrAvatarMenu?.attach(null);
-        xrSeatPending=false;studentBody.setVisible(mode==='vr');studentBody.resetInput();
+        xrInk.attach(null);inkModels.attachXR(null);movement.reset();xrWalking=false;
+        xrSeatPending=false;studentBody.setSeat(seat);studentBody.setVisible(mode==='vr');studentBody.resetInput();
         rig.position.set(0,0,0);rig.rotation.set(0,0,0);pose();
         camera.fov=mode==='vr'?(container.clientWidth<650?78:66):42;
         camera.updateProjectionMatrix();snapView();
@@ -488,10 +611,11 @@ export function createSpace(container, onState=()=>{}) {
       if(session!==active)return;
       referenceSpace=renderer.xr.getReferenceSpace();
       referenceSpace?.addEventListener('reset',resetSeat);
+      xrInk.attach(active);inkModels.attachXR(active);
       xrAvatarMenu??=createXRAvatarMenu(scene,rig,()=>renderer.xr.getReferenceSpace(),
         ()=>avatarPreference.current,avatar=>avatarPreference.select(avatar),
         {unlocked:()=>avatarPreference.unlocked,language:'zh'});
-      xrAvatarMenu.attach(active,{position:seatPosition.toArray(),yaw:-seatBaseYaw});
+      xrAvatarMenu.attach(active,seatedMenuView());
       onState('xr-start');
     }finally{
       openingXR=false;
@@ -499,5 +623,7 @@ export function createSpace(container, onState=()=>{}) {
   }
   onState('ready');
   teacher.load();
-  return {setMode,setBoard,setLesson,setMolecularScene,resize,greetTeacher:()=>teacher.react('tap'),setTeacherSpeech:event=>teacher.setSpeech(event),setTeacherLearningState:state=>teacher.setLearningState(state),immersiveSupported,enterImmersive,async endImmersive(){if(session)await session.end();}};
+  return {setMode,setBoard,setLesson,setMolecularScene,resize,greetTeacher:()=>teacher.react('tap'),setTeacherSpeech:event=>teacher.setSpeech(event),setTeacherLearningState:state=>teacher.setLearningState(state),
+    clearBoardInk(){xrInk.cancel();pointerInk.clear();localBoard.clear();setWritingView(false);},
+    immersiveSupported,enterImmersive,async endImmersive(){if(session)await session.end();}};
 }
