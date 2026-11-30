@@ -304,6 +304,8 @@ export function createSpace(container, onState=()=>{}) {
     teacherSpot.rotation.y=seated?Math.atan2(seatPosition.x-teacherSpot.position.x,seatPosition.z-teacherSpot.position.z)-.25:0;
     teacherMarker.position.set(seated?-2.2:-2.6,.104,seated?-1.05:.9);
   }
+  const spaceSky=createSpaceSky(scene,{compact:container.clientWidth<650});
+
   function seatLook(yaw,pitch,out){
     return out.set(Math.sin(yaw)*Math.cos(pitch),Math.sin(pitch),-Math.cos(yaw)*Math.cos(pitch)).add(seatPosition);
   }
