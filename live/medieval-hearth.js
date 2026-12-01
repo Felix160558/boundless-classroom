@@ -1,6 +1,6 @@
 // A stone-built hearth, with the fire rooted between charred logs.
 // All light and motion belong to this group so changing rooms can hide it cleanly.
-export function createMedievalHearth(THREE) {
+export function createMedievalHearth(THREE, stones = [new THREE.MeshStandardMaterial({color:'#ebece5',roughness:.49})]) {
   const group = new THREE.Group();
   group.name = 'Old stone hearth';
   group.position.set(-3.35, 0, -7.08);
@@ -16,7 +16,7 @@ export function createMedievalHearth(THREE) {
   const surfaceMap = (charred = false) => {
     const canvas = document.createElement('canvas'); canvas.width = canvas.height = 512;
     const ctx = canvas.getContext('2d');
-    ctx.fillStyle = charred ? '#2a241f' : '#a69b87'; ctx.fillRect(0, 0, 512, 512);
+    ctx.fillStyle = charred ? '#39332e' : '#b8b3a6'; ctx.fillRect(0, 0, 512, 512);
     for (let i = 0; i < 25000; i++) {
       const dark = random() < .55;
       ctx.fillStyle = dark ? `rgba(28,24,18,${.018 + random() * .07})` : `rgba(246,235,211,${random() * .09})`;
@@ -35,10 +35,8 @@ export function createMedievalHearth(THREE) {
     return map;
   };
   const stoneMap = surfaceMap(), coalMap = surfaceMap(true);
-  const stones = ['#c8bca4', '#b8ac96', '#c1b49a', '#aa9f8d', '#d0c2a9'].map(color => material(color, {map: stoneMap, bumpMap: stoneMap, bumpScale: .024}));
-  const soot = material('#2a2520', {map: coalMap, bumpMap: coalMap, bumpScale: .025});
-  const sootEdge = material('#716452', {map: stoneMap, bumpMap: stoneMap, bumpScale: .02});
-  const mortar = material('#6c6558');
+  const soot = material('#827666', {map: coalMap, bumpMap: coalMap, bumpScale: .025});
+  const sootEdge = material('#786f62', {map: stoneMap, bumpMap: stoneMap, bumpScale: .02});
   const iron = material('#2b2926', {metalness: .68, roughness: .88});
   const ash = material('#4e463a', {map: coalMap, roughness: 1});
 
@@ -53,35 +51,31 @@ export function createMedievalHearth(THREE) {
     geo.translate(0, 0, -d / 2 + bevel);
     return make(geo, surface, x, y, z);
   }
-  // The upper chimney is broad masonry with visible lime joints and worn courses.
-  box(2.54, 3.23, .66, 0, 2.075, -.21, mortar);
-  for (let row = 0; row < 8; row++) {
-    const y = .59 + row * .4;
-    const span = 2.58 - row * .045;
-    const widths = row % 2 ? [.25, .49, .51, .49, .25] : [.48, .5, .5, .5];
-    const total = widths.reduce((a, b) => a + b, 0);
-    let edge = -span / 2;
-    for (const part of widths) {
-      const width = part / total * span;
-      block(width - .018, .377, .62 + random() * .025, edge + width / 2, y, -.19 + random() * .012, stones[Math.floor(random() * stones.length)], .017);
-      edge += width;
-    }
-  }
-
   // A dark, recessed chamber and sooted inner lining provide genuine depth.
   const opening = new THREE.Shape();
   opening.moveTo(-.9, -1.76); opening.lineTo(.9, -1.76); opening.lineTo(.9, -.38);
   opening.absellipse(0, -.38, .9, .86, 0, Math.PI, false); opening.closePath();
-  make(new THREE.ShapeGeometry(opening, 36), soot, 0, 0, -.255);
+  // A shaped clay fireback warms near the embers and gathers soot under the throat.
+  const firebackGeometry = new THREE.ShapeGeometry(opening, 36);
+  const positions = firebackGeometry.attributes.position, colors = [];
+  const clay = new THREE.Color('#c6ac8e'), smoke = new THREE.Color('#605748'), baked = new THREE.Color();
+  for(let i=0;i<positions.count;i++) {
+    const h = THREE.MathUtils.clamp((positions.getY(i)+1.76)/2.24,0,1);
+    baked.copy(clay).lerp(smoke, h*h*(3-2*h));
+    colors.push(baked.r, baked.g, baked.b);
+  }
+  firebackGeometry.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));
+  const fireback=material('#ffffff',{vertexColors:true,map:coalMap,bumpMap:coalMap,bumpScale:.008});
+  make(firebackGeometry, fireback, 0, 0, -.255).name='Soot-lined firebox';
   box(.07, 1.38, .7, -.87, -1.08, .04, soot);
   box(.07, 1.38, .7, .87, -1.08, .04, soot);
   box(1.82, .05, .89, 0, -1.74, .1, ash);
   for (const side of [-1, 1]) {
     for (let row = 0; row < 4; row++) {
       const surface = stones[(row + (side > 0 ? 2 : 0)) % stones.length];
-      block(.38 + random() * .035, .335, .73, side * 1.079, -1.565 + row * .35, .045 + random() * .01, surface);
+      block(.38 + random() * .035, .335, .76, side * 1.079, -1.565 + row * .35, .04 + random() * .01, surface);
     }
-    block(.53, .14, .89, side * 1.08, -1.765, .1, stones[3]);
+    block(.53, .14, .89, side * 1.08, -1.765, .1, stones[0]);
   }
   // Individual radial stones form a thick round arch; the inner face is smoke-darkened.
   const wedgeCount = 13, rx = .9, ry = .86, thickness = .31;
@@ -99,8 +93,9 @@ export function createMedievalHearth(THREE) {
       shape.lineTo(Math.cos(a) * rx, Math.sin(a) * ry);
     }
     shape.closePath();
-    const geometry = new THREE.ExtrudeGeometry(shape, {depth: .7, bevelEnabled: true, bevelSize: .009, bevelThickness: .009, bevelSegments: 2, curveSegments: 1});
-    make(geometry, stones[(i + 1) % stones.length], 0, -.38, -.28 + random() * .012);
+    // The flue is inside the lounge wall; each white voussoir beds into it at the rear.
+    const geometry = new THREE.ExtrudeGeometry(shape, {depth: .75, bevelEnabled: true, bevelSize: .009, bevelThickness: .009, bevelSegments: 2, curveSegments: 1});
+    make(geometry, stones[(i + 1) % stones.length], 0, -.38, -.332 + random() * .008);
     // A narrow recessed band retains the visual weight of the smoky opening.
     const inner = new THREE.Shape();
     for (let j = 0; j <= 5; j++) {
@@ -195,8 +190,8 @@ export function createMedievalHearth(THREE) {
       flames.push(surface);
     }
   }
-  const fireLight = new THREE.PointLight('#ffc075', 34, 13, 2); fireLight.position.set(0, -1.02, .72); group.add(fireLight);
-  const fireBounce = new THREE.PointLight('#d5904e', 10, 7, 2); fireBounce.position.set(0, .55, 1.04); group.add(fireBounce);
+  const fireLight = new THREE.PointLight('#ffb875', 20, 11, 2); fireLight.position.set(0, -1.02, .72); group.add(fireLight);
+  const fireBounce = new THREE.PointLight('#e6ae83', 5.5, 7, 2); fireBounce.position.set(0, .55, 1.04); group.add(fireBounce);
   const sparks = [];
   for (let i = 0; i < 6; i++) {
     const surface = new THREE.MeshBasicMaterial({color: '#ffc47b', transparent: true, opacity: 0, depthWrite: false, toneMapped: false});
@@ -208,7 +203,7 @@ export function createMedievalHearth(THREE) {
     const t = reducedMotion ? 2.6 : time / 1000;
     for (const flame of flames) flame.uniforms.uTime.value = t;
     const breath = 1 + Math.sin(t * 2.17) * .027 + Math.sin(t * 5.37 + .9) * .025 + Math.sin(t * 8.13) * .014;
-    fireLight.intensity = 34 * breath; fireBounce.intensity = 10 * (1 + (breath - 1) * .6);
+    fireLight.intensity = 20 * breath; fireBounce.intensity = 5.5 * (1 + (breath - 1) * .6);
     for (const coal of coals) coal.surface.emissiveIntensity = 1.0 + Math.sin(t * .61 + coal.phase) * .23;
     for (const spark of sparks) {
       const life = (t * .14 + spark.phase) % 1;

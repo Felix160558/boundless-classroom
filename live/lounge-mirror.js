@@ -1,11 +1,11 @@
 import * as THREE from '../three.module.min.js';
 
-const glassWidth=2.62,glassHeight=2.93;
+const glassWidth=1.50,glassHeight=2.40,archRise=.50;
 // WebXR uses layers 1 and 2 for its left and right eye cameras.
 export const LOUNGE_MIRROR_LAYER=7;
 
 function arch(path,width,height){
-  const side=width/2,bottom=-height/2,top=height/2,rise=.55;
+  const side=width/2,bottom=-height/2,top=height/2,rise=archRise;
   path.moveTo(-side,bottom);
   path.lineTo(side,bottom);
   path.lineTo(side,top-rise);
@@ -14,13 +14,56 @@ function arch(path,width,height){
   return path;
 }
 
-function casing(width,height,innerWidth,innerHeight,depth,bevel){
-  const shape=arch(new THREE.Shape(),width,height);
-  shape.holes.push(arch(new THREE.Path(),innerWidth,innerHeight));
-  return new THREE.ExtrudeGeometry(shape,{
-    depth,bevelEnabled:bevel>0,bevelSegments:2,bevelSize:bevel,
-    bevelThickness:bevel,curveSegments:48,
-  });
+function mirrorFrame(){
+  // A single joinery profile runs up the stiles and around the arched head.
+  // Both arch radii grow with the moulding, so the spring line never steps.
+  const spring=glassHeight/2-archRise;
+  const sections=[
+    [.000,-.124],[.096,-.124],[.096,-.050],[.089,-.041],
+    [.087,-.012],[.079,-.005],[.069,-.005],[.064,-.012],
+    [.058,-.027],[.035,-.027],[.025,-.017],[.019,.002],
+    [.012,.008],[.003,.008],[-.005,.014],[-.010,.014],[-.010,-.020],[.000,-.124],
+  ];
+  const points=[],uv=[],indices=[],arcSteps=48;
+  function perimeter(offset){
+    const side=glassWidth/2+offset,bottom=-glassHeight/2-offset;
+    const ring=[[ -side,bottom ],[ side,bottom ]];
+    for(let i=0;i<=arcSteps;i++){
+      const angle=i*Math.PI/arcSteps;
+      ring.push([side*Math.cos(angle),spring+(archRise+offset)*Math.sin(angle)]);
+    }
+    ring.push([-side,bottom]);
+    return ring;
+  }
+  const geometry=new THREE.BufferGeometry();
+  const base=perimeter(0),distance=[0];
+  for(let i=1;i<base.length;i++){
+    distance.push(distance[i-1]+Math.hypot(base[i][0]-base[i-1][0],base[i][1]-base[i-1][1]));
+  }
+  // The grain follows the curve instead of running vertically across its crown.
+  for(let k=0;k<sections.length;k++){
+    const [offset,depth]=sections[k];
+    const ring=perimeter(offset);
+    for(let i=0;i<ring.length;i++){
+      points.push(...ring[i],depth);
+      uv.push((offset+.5*depth)*6,distance[i]*.92);
+    }
+    if(!k)continue;
+    for(let i=0;i<ring.length-1;i++){
+      const a=(k-1)*ring.length+i,b=a+1,c=a+ring.length,d=c+1;
+      indices.push(a,b,c,b,d,c);
+    }
+  }
+  const row=(base.length-1)*6;
+  // The narrow silvering bead is set into the oak, sharing its edge vertices.
+  geometry.addGroup(0,13*row,0);
+  geometry.addGroup(13*row,3*row,1);
+  geometry.addGroup(16*row,row,0);
+  geometry.setAttribute('position',new THREE.Float32BufferAttribute(points,3));
+  geometry.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
 }
 
 function oakGrain(){
@@ -70,30 +113,22 @@ const mirrorFragment=/* glsl */`
 export function createLoungeMirror(parent,scene){
   const group=new THREE.Group();
   group.name='Lounge standing mirror';
-  group.position.set(6.43,-.40,-.80);
+  // Centred between the two stone ribs. The back meets the wall at x=6.575;
+  // the bottom of the wood clears the cast floor by twenty centimetres.
+  group.position.set(6.452,-.42,-.93);
   group.rotation.y=-Math.PI/2;
   parent.add(group);
 
   const grain=oakGrain();
   const frameMaterial=new THREE.MeshStandardMaterial({
-    color:0x6c4d34,map:grain,roughness:.86,metalness:.015,
+    color:0x997e65,map:grain,roughness:.67,metalness:0,
   });
-  const outer=new THREE.Mesh(
-    casing(glassWidth+.235,glassHeight+.235,glassWidth-.009,glassHeight-.009,.094,.016),
-    frameMaterial
-  );
-  outer.name='Beveled oak casing';
-  outer.position.z=-.106;
-  outer.receiveShadow=true;
-  group.add(outer);
-  const inner=new THREE.Mesh(
-    casing(glassWidth+.045,glassHeight+.045,glassWidth-.006,glassHeight-.006,.011,.003),
-    new THREE.MeshStandardMaterial({color:0x9a8059,roughness:.61,metalness:.48})
-  );
-  inner.name='Fine aged-brass edge';
-  inner.position.z=-.006;
-  inner.receiveShadow=true;
-  group.add(inner);
+  const brass=new THREE.MeshStandardMaterial({color:0xa18b67,roughness:.54,metalness:.57});
+  const frame=new THREE.Mesh(mirrorFrame(),[frameMaterial,brass]);
+  frame.name='Arched oak looking glass with a patinated brass bead';
+  frame.receiveShadow=true;
+  frame.castShadow=true;
+  group.add(frame);
 
   const target=new THREE.WebGLRenderTarget(512,512,{
     type:THREE.HalfFloatType,depthBuffer:true,stencilBuffer:false,

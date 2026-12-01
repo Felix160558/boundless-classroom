@@ -1,13 +1,14 @@
 import * as THREE from '../three.module.min.js';
 import {createSpaceSky} from '../space-sky.js?v=medieval-lounge-40';
 import {BOARD_DEPTH, createStationCabin} from './station-cabin.js?v=trio-classroom-50';
-import {createCastleLounge} from './castle-lounge.js?v=star-window-41';
-import {createLoungeMirror} from './lounge-mirror.js?v=mirror-clarity-87';
-import {createLoungeMirrorAvatar} from './lounge-mirror-avatar.js?v=mirror-clarity-87';
+import {createCastleLounge} from './castle-lounge.js?v=hearth-window-89';
+import {createLoungeMirror} from './lounge-mirror.js?v=lounge-craft-88';
+import {createLoungeMirrorAvatar} from './lounge-mirror-avatar.js?v=lounge-craft-88';
 
 import {createPreviewMolecules} from './preview-molecules.js?v=shared-ink-77';
 import {createPointerBoardInk,createXRBoardInk} from './xr-board-ink.js?v=shared-ink-77';
 import {createXRRoomMovement} from './xr-room-movement.js?v=xr-ink-76';
+import {createLoungeXRInteraction} from './xr-lounge-props.js?v=jade-lounge-88';
 import {createSharedSeating, seatPose, seatedView, SHARED_BOARD, SHARED_FLOOR, FURNITURE_INSET,
   SEATED_STUDENT_HEIGHT} from './shared-seating.js?v=frog-hair-73';
 import {createLocalStudentBody} from './student-vr-body.js?v=xr-ink-76';
@@ -91,6 +92,7 @@ function startStation() {
     workspace.dispatchEvent(new CustomEvent('room-chemistry-pose',{detail:{key,rotation,final}}));
   }});
   const lounge=createCastleLounge(scene);
+  const loungeXR=createLoungeXRInteraction(rig,lounge,()=>renderer.xr.getReferenceSpace());
   const reduce=matchMedia('(prefers-reduced-motion: reduce)');
   const raycaster=new THREE.Raycaster();
   const screen=new THREE.Vector2();
@@ -105,7 +107,8 @@ function startStation() {
   const mirrorCenter=new THREE.Vector3(),mirrorViewer=new THREE.Vector3(),mirrorDirection=new THREE.Vector3();
   let preview=false, xrSession=null, xrSupported=false, opening=false, ownFullscreen=false;
   let yaw=0,pitch=0,drag=null,lastFrame=null,needsFrame=true,layoutRequest=null,xrAlign=false;
-  let mirrorFocused=false;
+  let loungeView=null;
+  const bookCenter=new THREE.Vector3();
   let xrEyeAnchor=null, xrReferenceSpace=null, xrWalking=false;
   let lastHead=null,lastHeadAt=-Infinity;
   const xrUp=new THREE.Vector3(0,1,0);
@@ -198,7 +201,7 @@ function startStation() {
 
   function resetXRSeat() {
     xrAlign=true;xrWalking=false;
-    movement.reset();xrInk.cancel();
+    movement.reset();loungeXR.reset();xrInk.cancel();
     syncLocalBody();localBody.resetInput();
   }
 
@@ -277,7 +280,14 @@ function startStation() {
   }
 
   const viewerSeat = () => {
-    const seat=inClassroom()?roomSeat:null;
+    if(!inClassroom()){
+      // At the intersection of the portrait and mirror sightlines, a quarter
+      // turn is enough for the visitor to see their own reflection.
+      const x=lounge.portraits[1].mesh.getWorldPosition(center).x;
+      const z=mirror.glass.getWorldPosition(mirrorCenter).z;
+      return {position:[x,0,z],yaw:0};
+    }
+    const seat=roomSeat;
     const view=seatedView(seat,workspace.dataset.avatar);
     if (usesAvatarView()&&localSeat()) view.position=localBody.eyePosition(seatedEye).toArray();
     if (seat==='student-2') {
@@ -294,9 +304,17 @@ function startStation() {
     if (xrSession) camera.position.set(0,0,0);
     else {
       camera.position.fromArray(view.position);
-      if (mirrorFocused&&!inClassroom()) {
+      if (loungeView==='mirror'&&!inClassroom()) {
         mirror.glass.getWorldPosition(mirrorCenter);
         camera.position.set(mirrorCenter.x-1.8,-.13,mirrorCenter.z);
+      } else if (loungeView==='fireside'&&!inClassroom()) {
+        lounge.group.localToWorld(camera.position.set(-2.60,-.36,-2.12));
+      } else if (loungeView==='hearth-window'&&!inClassroom()) {
+        lounge.group.localToWorld(camera.position.set(-3.24,-.24,camera.aspect<.85?-.18:-2.25));
+      } else if (loungeView==='book'&&!inClassroom()) {
+        lounge.tableProps.book.getWorldPosition(bookCenter);
+        const distance=Math.max(1,.69/camera.aspect);
+        camera.position.set(bookCenter.x-.04,bookCenter.y+.63*distance,bookCenter.z+.54*distance);
       }
       if (inClassroom() && roomSeat==='student-2' && avatarPreference.current==='frog-girl') {
         // The side chair is next to the desk. A small lean into the aisle
@@ -309,16 +327,26 @@ function startStation() {
     }
     camera.rotation.set(xrSession?0:pitch-(seated ? .06 : 0),xrSession?0:view.yaw+yaw,0,'YXZ');
     camera.updateMatrixWorld(true);
-    centerButton.hidden=!mirrorFocused&&Math.abs(yaw)+Math.abs(pitch)<.005;
+    centerButton.hidden=!loungeView&&Math.abs(yaw)+Math.abs(pitch)<.005;
     positionPortraitButtons();
     needsFrame=true;
   }
-  function centerView(){mirrorFocused=false;yaw=0;pitch=0;pose();}
+  function setLoungeView(next){
+    loungeView=next;
+    document.body.toggleAttribute('data-reading-book',next==='book');
+    if(next==='mirror'){yaw=-Math.PI/2;pitch=-.22;}
+    else if(next==='book'){yaw=0;pitch=-.84;}
+    else if(next==='fireside'){yaw=.21;pitch=-.12;}
+    else if(next==='hearth-window'){yaw=.20;pitch=.19;}
+    else {yaw=0;pitch=0;}
+    pose();
+  }
+  function centerView(){setLoungeView(null);}
   centerButton.addEventListener('click',centerView);
   mirrorButton.addEventListener('click',()=>{
     if(inClassroom()||xrSession)return;
     mirrorButton.closest('details').open=false;
-    mirrorFocused=true;yaw=-Math.PI/2;pitch=-.22;pose();
+    setLoungeView('mirror');
     centerButton.focus({preventScroll:true});
   });
 
@@ -334,7 +362,8 @@ function startStation() {
     else delete document.body.dataset.stationPreview;
     vrButton.setAttribute('aria-pressed',String(value));
     vrButton.textContent=value?(inClassroom()?'Back to Classroom':'Back to Lounge'):'Enter VR';
-    mirrorFocused=false;yaw=0;pitch=0;drag=null;
+    loungeView=null;document.body.removeAttribute('data-reading-book');
+    yaw=0;pitch=0;drag=null;
     for (const surface of [container,workspace,lobby]) surface.classList.remove('is-looking');
     describePreview();
     if (inClassroom()) workspace.dispatchEvent(new CustomEvent('room-vr-mode',{detail:value}));
@@ -349,7 +378,7 @@ function startStation() {
     rig.rotation.set(0,0,0);
     xrAlign=false;
     xrEyeAnchor=null;xrWalking=false;
-    movement.reset();xrInk.attach(null);pointerInk.clear();
+    movement.reset();loungeXR.attach(null);xrInk.attach(null);pointerInk.clear();
     localBody.resetInput();
     avatarMenu.attach(null);
     lastHead=null;lastHeadAt=-Infinity;
@@ -403,6 +432,8 @@ function startStation() {
           xrInk.attach(session);
           chemistry.attachXR(session);
           avatarMenu.attach(session,viewerSeat());
+        } else {
+          loungeXR.attach(session);
         }
       } catch(error) {
         await session.end().catch(()=>{});
@@ -419,6 +450,17 @@ function startStation() {
     pitch=THREE.MathUtils.clamp(pitch+dy,-1.28,1.28);
     pose();
   }
+  function tapBook(event){
+    const ray=rayAt(event),book=lounge.tableProps.book;
+    if(!ray.intersectObject(book,true).length)return;
+    // Chairs and the table can occlude a book when seen from across the room.
+    let hit=ray.intersectObject(lounge.group,true)[0]?.object;
+    while(hit&&hit!==book)hit=hit.parent;
+    if(hit!==book)return;
+    lounge.tableProps.toggleBook();
+    if(loungeView!=='book')setLoungeView('book');
+    needsFrame=true;
+  }
   function bindLook(surface,immersiveOnly) {
     const target=immersiveOnly?surface:document;
     target.addEventListener('pointerdown',event=>{
@@ -427,13 +469,18 @@ function startStation() {
       if ((surface===workspace&&!inClassroom())||(surface===lobby&&inClassroom())) return;
       if (immersiveOnly&&pointerInk.begin(event)) return;
       const model=immersiveOnly&&inClassroom()&&canRotate()?chemistry.hitTest(rayAt(event)):null;
-      drag={id:event.pointerId,x:event.clientX,y:event.clientY,model};
+      drag={id:event.pointerId,x:event.clientX,y:event.clientY,
+        startX:event.clientX,startY:event.clientY,canTapBook:!inClassroom(),model};
       surface.setPointerCapture(event.pointerId);
       surface.classList.add('is-looking');
     });
     surface.addEventListener('pointermove',event=>{
       if (immersiveOnly&&pointerInk.move(event)) return;
       if (drag?.id!==event.pointerId) return;
+      if(drag.canTapBook){
+        if(Math.hypot(event.clientX-drag.startX,event.clientY-drag.startY)<5)return;
+        drag.canTapBook=false;
+      }
       if (drag.model) chemistry.rotate(drag.model,(event.clientX-drag.x)*.018,(event.clientY-drag.y)*.018);
       else look((event.clientX-drag.x)*.0043,(event.clientY-drag.y)*.0043);
       needsFrame=true;
@@ -443,6 +490,8 @@ function startStation() {
       surface.addEventListener(type,event=>{
         if (immersiveOnly&&pointerInk.finish(event)) return;
         if (drag?.id!==event.pointerId) return;
+        if(type==='pointerup'&&drag.canTapBook&&!inClassroom()&&!xrSession&&
+          Math.hypot(event.clientX-drag.startX,event.clientY-drag.startY)<5)tapBook(event);
         if (drag.model) chemistry.finish(drag.model);
         drag=null;surface.classList.remove('is-looking');
       });
@@ -453,7 +502,7 @@ function startStation() {
   bindLook(container,true);
   document.addEventListener('keydown',event=>{
     if (xrSession||event.defaultPrevented||document.querySelector('dialog[open]')) return;
-    if (event.key==='Escape'&&mirrorFocused) {centerView();return;}
+    if (event.key==='Escape'&&loungeView) {centerView();return;}
     if (event.key==='Escape'&&preview) {exitPreview();return;}
     if (event.target.closest?.('input,select,textarea,[contenteditable]')) return;
     const directions={ArrowLeft:[.065,0],ArrowRight:[-.065,0],ArrowUp:[0,.065],ArrowDown:[0,-.065]};
@@ -503,6 +552,8 @@ function startStation() {
   const observer=new ResizeObserver(scheduleLayout);
   observer.observe(container);observer.observe(board);
   layout();prepareAvatar();
+  const arrivalView=location.hash.slice(1);
+  if(!inClassroom()&&['fireside','hearth-window'].includes(arrivalView))setLoungeView(arrivalView);
   stationView.boardPoint=(event,clamp=false)=>cabin.boardPoint(rayAt(event).ray,clamp);
   stationView.hitModel=event=>cabin.hitModel(rayAt(event));
   stationView.boardChemHit=event=>chemistry.hitTest(rayAt(event));
@@ -584,6 +635,7 @@ function startStation() {
       chemistry.update(time/1000,elapsed);
     } else {
       lounge.update(time,elapsed,reduce.matches);
+      if (refSpace&&!xrAlign) loungeXR.update(xrFrame,refSpace,elapsed);
       const viewer=refSpace&&xrFrame.getViewerPose(refSpace);
       if(viewer){
         const {position,orientation}=viewer.transform;
