@@ -70,8 +70,4 @@ async function prepare(){
   }
 }
 
-const script=document.querySelector('script[type="module"][data-app]');
-// Give a new worker a short chance to claim the page. The application opens
-// even if browser policy or network latency keeps the worker from starting.
-await within(prepare(),1800);
-if(script)await import(new URL(script.dataset.app,document.baseURI).href);
+void prepare();

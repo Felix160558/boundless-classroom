@@ -88,34 +88,9 @@
 .home .entry-cache:not([hidden]) + .stage-coordinate { visibility: hidden; }
 body[data-mode="home"]:has(.entry-cache:not([hidden])) #scene-loading { visibility: hidden; }
 
-.lounge-footnote {
-  grid-column: 1 / -1;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  min-height: 56px;
-  margin-top: 10px;
-}
-.lounge-footnote .lounge-hint { margin: 0; }
-.lounge-footnote .entry-cache { --paper: #f5e7d0; --warmth: #efd09d; }
-.lounge-footnote .entry-cache-teacher { height: 56px; width: 36px; }
 @media (max-width: 740px) {
   .home .entry-cache { bottom: 37%; width: 234px; }
   .entry-cache-teacher { width: 33px; height: 52px; }
-}
-@media (max-width: 680px) {
-  .lounge-footnote {
-    display: flex;
-    flex-direction: column-reverse;
-    align-items: flex-start;
-    justify-content: flex-start;
-    gap: 7px;
-    min-height: 64px;
-    margin-top: 0;
-  }
-  .lounge-footnote .entry-cache { width: 234px; }
-  .lounge-footnote .entry-cache-teacher { width: 29px; height: 45px; }
 }
 @media (max-height: 600px) and (min-width: 601px) {
   .home .entry-cache { bottom: 11%; }
