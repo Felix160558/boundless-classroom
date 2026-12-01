@@ -8,12 +8,12 @@
   <title>Boundless Classroom · Space Version</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23080c12'/%3E%3Ctext x='32' y='44' text-anchor='middle' font-size='46' fill='%23f3f0e8'%3E∞%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="./katex-local.css">
-  <link rel="stylesheet" href="./styles.css?v=frog-peer-74">
+  <link rel="stylesheet" href="./styles.css?v=vr-mic-86">
   <link rel="stylesheet" href="./entry-cache.css?v=background-entry-85">
-  <link rel="modulepreload" href="./space-scene.js?v=resource-cache-83">
+  <link rel="modulepreload" href="./space-scene.js?v=vr-mic-86">
   <link rel="modulepreload" href="./three.module.min.js">
   <link rel="modulepreload" href="./meshopt_decoder.mjs">
-  <script type="module" src="./app.js?v=welcome-cat-84"></script>
+  <script type="module" src="./app.js?v=vr-mic-86"></script>
   <noscript><style>.entry-cache{display:none}</style></noscript>
 </head>
 <body data-mode="home">
@@ -24,7 +24,7 @@
     <div class="wordmark"><span class="brand-mark" aria-hidden="true">∞</span><span>BOUNDLESS<span class="brand-sub">CLASSROOM</span></span></div>
     <div class="header-actions">
       <button class="back-button" id="back-home" hidden><span aria-hidden="true">←</span> 返回太空</button>
-      <button class="vr-entry" id="enter-vr"><span class="vr-glyph" aria-hidden="true"></span> Enter the VR <span aria-hidden="true">↗</span></button>
+      <button class="vr-entry" id="enter-vr" title="进入猫老师的 VR 教室并开启语音对话" aria-label="Enter the VR · 进入猫老师的房间并开启麦克风"><span class="vr-glyph" aria-hidden="true"></span> Enter the VR <span aria-hidden="true">↗</span></button>
       <details id="student-avatar-menu" class="student-avatar-menu" hidden>
         <summary class="vr-entry">形象</summary>
         <div class="student-avatar-options" role="group" aria-label="选择形象">
@@ -122,6 +122,15 @@
     <section class="vr-view" id="vr-view" hidden aria-label="坐在课桌前的沉浸式教室">
       <div class="vr-seat-caption"><span>ROOM 001</span><span>一席之间，整个宇宙。</span></div>
       <p class="vr-seat-hint">你已坐在课桌前 <span>·</span> 拖动或方向键环视</p>
+      <div class="vr-conversation">
+        <button type="button" id="vr-voice" class="vr-voice-button" aria-pressed="false" aria-label="语音静音开关"
+          title="停顿后自动发送，录音由阿里云转写。可随时静音。">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="9" y="3" width="6" height="11" rx="3"/><path d="M6 11a6 6 0 0 0 12 0m-6 6v4m-3 0h6"/>
+          </svg>
+        </button>
+        <p id="vr-voice-status" role="status" aria-live="polite">语音对话</p>
+      </div>
       <p id="xr-status" class="sr-only" role="status">课桌座位视角，拖动或方向键环视。</p>
     </section>
     <div id="whiteboard-notes" class="sr-only" role="region" aria-label="白板重点" aria-live="polite" hidden></div>

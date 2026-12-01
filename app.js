@@ -7,6 +7,8 @@ import {renderTeacherReply,lessonNotes} from './teacher-content.js?v=graphic-boa
 import {createAttachments,appendAttachmentImages} from './attachments.js?v=quiet-input-33';
 import {avatarPreference} from './live/avatar-preference.js?v=frog-seat-61';
 
+import {createVRVoiceCapture} from './vr-voice-capture.js?v=vr-mic-86';
+
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 let space=null,topic='free',pending=false,voice=false,currentMode='home',xrSupported=false;
 let toastTimer=null;
@@ -15,6 +17,9 @@ let activeReply=null;
 let attachments=null;
 let dictation=null,dictationFailure='',voiceSubmit=false;
 let readAloud=null,readAloudGeneration=0,cloudVoice=null,voiceProbe=null,voiceSource=null,browserVoiceNoticeShown=false;
+let vrCapture=null,vrTalk=null,vrVoicePhase='idle',vrVoiceNotice='',xrVisibility=null,openingVR=false,voiceRoom=null;
+let vrMuted=false,vrResumeWhenVisible=false,vrOutputPrimed=false,vrNeedsInteraction=false;
+let vrStudentSpeaking=false;
 const voicePreferenceKey='boundless_teacher_read_aloud_v1';
 try{voice=localStorage.getItem(voicePreferenceKey)==='on';}catch{}
 let learningRest='idle',teacherLearningState=null,dictationState='idle';
@@ -25,8 +30,9 @@ function setTeacherLearningState(state){
 }
 function syncTeacherLearningState(){
   let state=learningRest;
-  if(document.hidden||currentMode==='home'||$('#teacher-connect-dialog').open)state='idle';
+  if((currentMode==='vr'?!vrViewActive():document.hidden)||currentMode==='home'||$('#teacher-connect-dialog').open)state='idle';
   else if(pending&&!activeReply?.signal.aborted)state='thinking';
+  else if(currentMode==='vr'&&(vrStudentSpeaking||vrVoicePhase==='transcribing'))state='listening';
   else if(currentMode==='classroom'&&(['starting','listening','stopping'].includes(dictationState)||
     (document.activeElement===$('#chat-input')&&$('#chat-input').value.trim())))state='listening';
   setTeacherLearningState(state);
@@ -75,7 +81,14 @@ function updateMode(){
   const next=location.hash.slice(1);
   const previousMode=currentMode;
   currentMode=['classroom','vr'].includes(next)?next:'home';
-  if(currentMode!==previousMode){cancelReadAloud();if(currentMode==='home')learningRest='idle';}
+  if(currentMode!==previousMode){
+    if(previousMode==='vr'){
+      stopVRConversation();vrResumeWhenVisible=false;vrNeedsInteraction=false;
+    }
+    if(currentMode==='vr')vrMuted=false;
+    cancelReadAloud();
+    if(currentMode==='home')learningRest='idle';
+  }
   if(currentMode!=='classroom'){dictation?.cancel();void attachments?.cancel();}
   document.body.dataset.mode=currentMode;
   $('#home-view').hidden=currentMode!=='home';
@@ -92,20 +105,27 @@ function updateMode(){
   syncMolecularScene();
   syncBoard();
   syncComposer();
+  renderVRConversation();
+  if(currentMode==='vr'&&previousMode!=='vr')startVRConversation();
   if(currentMode==='classroom')$('#chat-input').focus({preventScroll:true});
-  else if(currentMode==='vr')$('#universe').focus({preventScroll:true});
+  else if(currentMode==='vr'&&!connectDialog.open)$('#universe').focus({preventScroll:true});
   else if(currentMode==='home'&&next)$('#open-match').focus({preventScroll:true});
 }
 function navigate(mode){if(currentMode===mode)return;location.hash=mode==='home'?'home':mode;}
 $('#teacher-action').addEventListener('click',()=>space?.greetTeacher());
 $('#open-match').addEventListener('click',()=>navigate('classroom'));
-$('#enter-vr').addEventListener('click',()=>navigate('vr'));
+$('#enter-vr').addEventListener('click',()=>{
+  navigate('vr');
+  // Reuse the entry click for audio activation before the hashchange event.
+  updateMode();
+  wakeVRAudio();
+});
 $('#back-home').addEventListener('click',async()=>{
+  if(currentMode==='vr'){vrMuted=true;stopVRConversation();}
   try{await space?.endImmersive();if(document.fullscreenElement)await document.exitFullscreen();}catch{}
   navigate('home');
 });
 window.addEventListener('hashchange',updateMode);
-updateMode();
 
 function addMessage(who,text,mine=false,rich=false){
   const item=document.createElement('div');item.className='message'+(mine?' mine':'');
@@ -134,6 +154,8 @@ function updateConnection(){
   $('#chat-service-note').textContent=teacher.configured?'受邀试用 · 回复由 AI 生成，请核实重要结论':'预设教学脚本 · 尚未接入大模型';
 }
 function openTeacherConnection(){
+  if(connectDialog.open)return;
+  if(vrTalk)stopVRConversation();
   cancelReadAloud();
   dictation?.cancel();
   $('#teacher-connect-status').textContent='';connectDialog.showModal();$('#teacher-invite').focus();syncTeacherLearningState();
@@ -146,17 +168,25 @@ $('#teacher-connect-button').addEventListener('click',()=>{
 window.addEventListener('storage',event=>{
   if(event.key!==teacher.storageKey&&event.key!==null)return;
   const previous=teacher.token;teacher.restore();
-  if(previous!==teacher.token){dictation?.cancel();dictation?.forget();activeReply?.abort();greeting();updateConnection();}
+  if(previous!==teacher.token){
+    stopVRConversation();dictation?.cancel();dictation?.forget();activeReply?.abort();greeting();updateConnection();
+    if(teacher.connected)startVRConversation();
+  }
 });
 $('#teacher-connect-close').addEventListener('click',()=>connectDialog.close());
 $('#teacher-connect-form').addEventListener('submit',async e=>{
   e.preventDefault();const input=$('#teacher-invite'),button=$('#teacher-connect-submit');
   if(!input.value.trim()||button.disabled)return;button.disabled=true;$('#teacher-connect-status').textContent='正在连接猫老师…';
-  try{await teacher.connect(input.value.trim());input.value='';connectDialog.close();updateConnection();toast(teacher.remembered?'已连接，此浏览器会记住连接 30 天。🐾':'已连接；此浏览器未能保存连接，刷新后需要重填邀请码。');}
+  if(currentMode==='vr'&&!vrMuted)cloudVoice.unlock();
+  if(currentMode==='vr')cloudVoice?.unlock();
+  try{await teacher.connect(input.value.trim());input.value='';connectDialog.close();updateConnection();startVRConversation();toast(teacher.remembered?'已连接，此浏览器会记住连接 30 天。🐾':'已连接；此浏览器未能保存连接，刷新后需要重填邀请码。');}
   catch(error){$('#teacher-connect-status').textContent=error.message;}
   finally{button.disabled=false;}
 });
-connectDialog.addEventListener('close',()=>{$('#teacher-invite').value='';syncTeacherLearningState();});
+connectDialog.addEventListener('close',()=>{
+  $('#teacher-invite').value='';syncTeacherLearningState();
+  if(teacher.connected&&vrViewActive()&&!vrTalk&&!vrVoiceNotice)startVRConversation();
+});
 $('#chat-reset').addEventListener('click',()=>{if(pending)return;dictation?.cancel();dictation?.forget();teacher.reset();greeting();toast('已开始新对话。');});
 $('#chat-cancel').addEventListener('click',()=>{learningRest='idle';cancelReadAloud();activeReply?.abort();syncTeacherLearningState();});
 updateConnection();
@@ -204,11 +234,12 @@ function applyMolecularIntent(question){
   if(intent.message)toast(intent.message);
   return intent;
 }
-function classroomQuestion(question,intent){
+function classroomQuestion(question,intent,spoken=false){
   const models=molecularScene.ids.map(id=>MOLECULE_CATALOG[id]).filter(Boolean);
   const state=models.length?models.map(m=>m.name+' '+m.formula+'；构型：'+m.geometry+'；极性图层：'+(molecularScene.dipole?(m.dipole?.kind==='zero'?'净偶极为零':m.dipole?.kind==='polar'?'显示已校准的化学净极性箭头':'没有可靠净箭头数据'):'隐藏')).join('。'):'目前没有展示三维模型';
   const available=Object.values(MOLECULE_CATALOG).map(m=>m.name+'('+m.formula+')').join('、');
-  return `课堂状态：这是统一的全科学习空间，不需要选学科或章节，重点支持数学、物理与化学。${state}。本次页面工具结果：${intent.message||'没有触发新的模型操作'}。${space&&!document.body.classList.contains('fallback')?'三维教室已载入。':'三维画面可能仍在载入，不要声称学生已看到它。'}学生可以拖动模型；极性箭头是定性教学示意，正端十字朝负端，不是精确偶极矩计算。分子形状名称统一用英文，在白板重点中呈现；模型下不标形状。区分 molecular geometry 和 electron-pair geometry。请根据页面报告自然讲解，可提出一个贴题的启发性问题，不要机械地每轮提问。不要声称你能看到画面或任意生成未收录的模型。可在有助于理解时建议展示一个已收录模型或显示当前分子的偶极；由学生选择后页面执行。已收录：${available}。\nReply and write whiteboard notes in the language of the student's actual question below, not the Chinese classroom metadata above. Follow explicit language or translation requests; keep molecular geometry names in English.\n学生的问题：${question}`;
+  const delivery=spoken?'这轮回答会在 VR 中朗读。通常用两到四句自然的口语，先给关键点，细节留给追问。把公式读成自然的语言，白板仍可保留公式。':'';
+  return `课堂状态：这是统一的全科学习空间，不需要选学科或章节，重点支持数学、物理与化学。${state}。本次页面工具结果：${intent.message||'没有触发新的模型操作'}。${space&&!document.body.classList.contains('fallback')?'三维教室已载入。':'三维画面可能仍在载入，不要声称学生已看到它。'}学生可以拖动模型；极性箭头是定性教学示意，正端十字朝负端，不是精确偶极矩计算。分子形状名称统一用英文，在白板重点中呈现；模型下不标形状。区分 molecular geometry 和 electron-pair geometry。请根据页面报告自然讲解，可提出一个贴题的启发性问题，不要机械地每轮提问。不要声称你能看到画面或任意生成未收录的模型。可在有助于理解时建议展示一个已收录模型或显示当前分子的偶极；由学生选择后页面执行。已收录：${available}。${delivery}\nReply and write whiteboard notes in the language of the student's actual question below, not the Chinese classroom metadata above. Follow explicit language or translation requests; keep molecular geometry names in English.\n学生的问题：${question}`;
 }
 function addModelSuggestions(item,answer){
   const ids=suggestedMolecules(answer,molecularScene).filter(id=>MOLECULE_CATALOG[id]).slice(0,2);
@@ -280,50 +311,70 @@ $('#chat-input').addEventListener('beforeinput',()=>{dictation?.cancel();dictati
 $('#chat-input').addEventListener('input',()=>{learningRest='idle';syncComposer();});
 $('#chat-input').addEventListener('focus',syncTeacherLearningState);
 $('#chat-input').addEventListener('blur',syncTeacherLearningState);
-window.addEventListener('pagehide',()=>{dictation?.cancel();cancelReadAloud();setTeacherLearningState('idle');});
-window.addEventListener('pageshow',syncTeacherLearningState);
-function setTeacherSpeech(type,detail={}){space?.setTeacherSpeech?.({type,...detail});}
-function cancelReadAloud(){
+window.addEventListener('pagehide',()=>{stopVRConversation();dictation?.cancel();cancelReadAloud();setTeacherLearningState('idle');});
+window.addEventListener('pageshow',event=>{
+  syncTeacherLearningState();
+  if(event.persisted)startVRConversation();
+});
+function setTeacherSpeech(type,detail={}){
+  space?.setTeacherSpeech?.({type,...detail});
+  if(type==='start'&&vrTalk&&voiceRoom===vrTalk&&vrTalk.canInterrupt==null)vrTalk.canInterrupt=vrCapture.listenForInterruption();
+}
+function cancelReadAloud(reason='stop'){
   // Invalidate first: Safari may deliver a cancelled utterance's end/error late.
-  readAloudGeneration++;readAloud=null;voiceProbe?.abort();voiceProbe=null;cloudVoice?.cancel();setTeacherSpeech('stop',{completed:false});
+  readAloudGeneration++;readAloud=null;voiceRoom=null;
+  voiceProbe?.abort();voiceProbe=null;cloudVoice?.cancel();setTeacherSpeech(reason,{completed:false});
   try{if('speechSynthesis'in window)speechSynthesis.cancel();}catch{}
 }
 function speakBrowser(text){
   if(!voiceAllowed())return;
-  if(!('speechSynthesis'in window)){toast('当前浏览器不支持系统朗读。');return;}
+  const talk=voiceRoom;
+  if(!('speechSynthesis'in window)){voiceError('当前浏览器不支持系统朗读。');return;}
   try{
     const utterance=new SpeechSynthesisUtterance(text),generation=readAloudGeneration;
     const take={utterance,generation,text,phase:'queued',charIndex:0,charLength:0};
     readAloud=take; // Retain the utterance while the browser owns its playback.
     utterance.lang=/[\u4e00-\u9fff]/.test(text)?'zh-CN':'en-US';utterance.rate=.96;
     const current=()=>readAloud===take&&readAloudGeneration===generation;
-    const allowed=()=>voice&&currentMode==='classroom'&&!document.hidden&&!dictation?.active;
-    const finish=(completed=true)=>{if(!current())return;readAloud=null;setTeacherSpeech('stop',{completed});};
+    const finish=(completed=true)=>{if(!current())return;readAloud=null;setTeacherSpeech('stop',{completed});if(talk)finishVRSpeech(talk);};
     utterance.onstart=()=>{
-      if(!current())return;if(!allowed()){cancelReadAloud();return;}
+      if(!current())return;if(!voiceAllowed()){cancelReadAloud();return;}
       take.phase='speaking';setTeacherSpeech('start',{text:take.text});
+      if(talk&&vrTalk===talk&&voiceRoom===talk)setVRPhase('speaking');
     };
     utterance.onboundary=event=>{
       if(!current()||take.phase!=='speaking')return;
-      if(!allowed()){cancelReadAloud();return;}
+      if(!voiceAllowed()){cancelReadAloud();return;}
       take.charIndex=Number.isFinite(event.charIndex)?Math.max(0,Math.min(text.length,event.charIndex)):take.charIndex;
       take.charLength=Number.isFinite(event.charLength)?Math.max(0,event.charLength):0;
       setTeacherSpeech('boundary',{charIndex:take.charIndex,charLength:take.charLength,name:event.name});
     };
     utterance.onpause=()=>{if(!current())return;take.phase='paused';setTeacherSpeech('pause');};
     utterance.onresume=()=>{
-      if(!current())return;if(!allowed()){cancelReadAloud();return;}
+      if(!current())return;if(!voiceAllowed()){cancelReadAloud();return;}
       take.phase='speaking';setTeacherSpeech('resume');
     };
     utterance.onend=()=>finish();
     utterance.onerror=event=>{
-      if(!current())return;finish(false);
+      if(!current())return;
+      if(talk&&event.error==='not-allowed'){
+        readAloud=null;talk.systemSpeech=text;setTeacherSpeech('stop',{completed:false});setVRPhase('blocked');return;
+      }
+      if(talk){voiceError('未能播放本次回答，可重新开启语音。');return;}
+      finish(false);
       if(!['canceled','interrupted'].includes(event.error))toast('当前浏览器未能朗读，可以继续使用文字。');
     };
     speechSynthesis.speak(utterance);
-  }catch{cancelReadAloud();toast('当前浏览器未能朗读。');}
+  }catch{if(talk)voiceError('当前浏览器未能朗读。');else{cancelReadAloud();toast('当前浏览器未能朗读。');}}
 }
-function voiceAllowed(){return voice&&currentMode==='classroom'&&!document.hidden&&!dictation?.active;}
+function voiceAllowed(){
+  if(voiceRoom)return voiceRoom===vrTalk&&vrViewActive();
+  return voice&&currentMode==='classroom'&&!document.hidden&&!dictation?.active;
+}
+function voiceError(message){
+  if(voiceRoom)stopVRConversation(message);
+  else toast(message);
+}
 function renderVoiceControl(){
   const button=$('#voice-btn'),blocked=cloudVoice?.waitingForTap,preparing=cloudVoice?.state==='preparing';
   button.textContent=blocked?'点击播放':preparing?'准备声音…':'朗读：'+(voice?(voiceSource==='system'?'系统':'开'):'关');
@@ -334,12 +385,24 @@ function renderVoiceControl(){
 }
 cloudVoice=createTeacherVoice({synthesize:(text,options)=>teacher.speech(text,options),
   synthesizeStream:(text,options)=>teacher.speechStream(text,options),canStream:()=>teacher.voiceStreaming===true,isAllowed:voiceAllowed,
-  onSpeech:(type,detail)=>setTeacherSpeech(type,type==='start'?{...detail,audioLevel:cloudVoice.playbackEnvelope}:detail),onState:(state,message)=>{
-    renderVoiceControl();if(message)toast(message);if(state==='error')updateConnection();
+  onSpeech:(type,detail)=>setTeacherSpeech(type,type==='start'?{
+    ...detail,playbackClock:cloudVoice.playbackClock,audioLevel:cloudVoice.playbackEnvelope,
+  }:detail),
+  onState:(state,message)=>{
+    renderVoiceControl();
+    const talk=voiceRoom;
+    if(talk){
+      if(state==='preparing')talk.cloudStarted=true;
+      else if(state==='playing')setVRPhase('speaking');
+      else if(state==='blocked')setVRPhase('blocked');
+      else if(state==='idle'&&talk.cloudStarted)finishVRSpeech(talk);
+      else if(state==='error')voiceError(message||'声音暂时无法播放，可重新开启语音。');
+    }else if(message)toast(message);
+    if(state==='error')updateConnection();
   }});
 renderVoiceControl();
-async function speak(text){
-  cancelReadAloud();if(!voiceAllowed())return;
+async function speak(text,talk=null){
+  cancelReadAloud();voiceRoom=talk;if(!voiceAllowed())return;
   const generation=readAloudGeneration,probe=new AbortController();voiceProbe=probe;
   try{
     const configured=await teacher.voiceStatus({signal:probe.signal});
@@ -347,11 +410,11 @@ async function speak(text){
     voiceSource=configured?'clone':'system';renderVoiceControl();
     if(configured)await cloudVoice.speak(text);
     else{
-      if(!browserVoiceNoticeShown){toast('专属音色尚未配置，本次使用浏览器系统朗读。');browserVoiceNoticeShown=true;}
+      if(!talk&&!browserVoiceNoticeShown){toast('专属音色尚未配置，本次使用浏览器系统朗读。');browserVoiceNoticeShown=true;}
       speakBrowser(text);
     }
   }catch(error){
-    if(generation===readAloudGeneration&&error?.code!=='cancelled')toast(error.message||'语音暂未连接，文字回答已保留。');
+    if(generation===readAloudGeneration&&error?.code!=='cancelled')voiceError(error.message||'语音暂未连接，文字回答已保留。');
   }finally{if(voiceProbe===probe)voiceProbe=null;}
 }
 $('#voice-btn').addEventListener('click',()=>{
@@ -366,7 +429,163 @@ $('#voice-btn').addEventListener('click',()=>{
   }).catch(error=>{if(voice)toast(error.message);});
 });
 
-async function runTurn(turn,retry=false,displayQuestion=turn.message){
+function vrViewActive(){
+  return currentMode==='vr'&&!$('#teacher-connect-dialog').open&&
+    (xrVisibility===null?!document.hidden&&!openingVR:xrVisibility==='visible');
+}
+function renderVRConversation(){
+  const labels={idle:vrMuted?'已静音':'语音对话',starting:'正在开启麦克风…',listening:'正在听',
+    transcribing:'正在识别…',thinking:'猫老师在想…',preparing:'准备声音…',
+    speaking:vrTalk?.canInterrupt?'猫老师在说 · 可插话':'猫老师在说',blocked:'点按场景恢复声音',waiting:'稍等…'};
+  const active=Boolean(vrTalk),button=$('#vr-voice');
+  const offline=!teacher.configured;
+  const disabled=offline||vrCapture?.supported===false;
+  const label=offline?'本地示例':vrVoiceNotice||(disabled?'此浏览器暂不支持语音':labels[vrVoicePhase]);
+  button.disabled=disabled;
+  button.dataset.state=vrVoicePhase;
+  button.setAttribute('aria-pressed',String(active));
+  button.setAttribute('aria-label',active?'静音':vrMuted?'取消静音':'和猫老师语音对话');
+  const status=$('#vr-voice-status');
+  if(status.textContent!==label)status.textContent=label;
+  space?.setConversationState?.({label,active,disabled});
+}
+function setVRPhase(phase,message=''){
+  vrVoicePhase=phase;vrVoiceNotice=message;
+  if(phase==='listening')learningRest='idle';
+  renderVRConversation();syncTeacherLearningState();
+}
+function stopVRConversation(message=''){
+  const talk=vrTalk;vrTalk=null;
+  if(talk){
+    clearTimeout(talk.timer);talk.reply?.abort();vrCapture?.stop();
+    if(voiceRoom===talk)cancelReadAloud();
+  }
+  setVRPhase('idle',message);
+}
+function finishVRSpeech(talk){
+  if(vrTalk!==talk||voiceRoom!==talk)return;
+  voiceRoom=null;
+  clearTimeout(talk.timer);
+  setVRPhase('waiting');
+  if(vrViewActive())vrCapture.finishPlayback();
+  else stopVRConversation();
+}
+async function handleVRTranscript(question){
+  const talk=vrTalk;
+  if(!talk||!vrViewActive())return;
+  try{
+    const intent=applyMolecularIntent(question);
+    const contextualQuestion=classroomQuestion(question,intent,true);
+    if(contextualQuestion.length>4000){stopVRConversation('这条问题有点长，可以分成两次问。');return;}
+    setVRPhase('thinking');
+    const reply=await runTurn(teacher.turn(contextualQuestion,'free'),false,question,talk);
+    if(vrTalk!==talk)return;
+    if(!reply||!vrViewActive()){stopVRConversation();return;}
+    setVRPhase('preparing');
+    talk.cloudStarted=false;
+    talk.canInterrupt=null;
+    talk.timer=setTimeout(()=>{if(vrTalk===talk)stopVRConversation('声音暂未播完，可重新开启语音。');},90000);
+    void speak(reply,talk);
+  }catch(error){
+    if(vrTalk===talk)stopVRConversation(error?.message||'这次未能收到回答，请重试。');
+  }
+}
+vrCapture=createVRVoiceCapture({
+  transcribe:(audio,options)=>teacher.transcribe(audio,options),
+  onTranscript:handleVRTranscript,
+  onVoiceActive:active=>{vrStudentSpeaking=active;queueMicrotask(syncTeacherLearningState);},
+  getPlaybackLevel:()=>cloudVoice.playbackLevel(),
+  onInterrupt:()=>{
+    if(!vrTalk||voiceRoom!==vrTalk||!vrViewActive())return;
+    clearTimeout(vrTalk.timer);
+    cancelReadAloud('interrupt');
+  },
+  onState:({state,message,code})=>{
+    if(!vrTalk)return;
+    if(state==='error'||state==='waiting'){
+      if(code==='no_speech'&&vrViewActive()){
+        vrCapture.listen();
+        return;
+      }
+      const retryOnWeb=xrVisibility!==null&&['permission_denied','permission_timeout','device_unavailable'].includes(code);
+      vrNeedsInteraction=code==='audio_activation'||(['permission_timeout','device_unavailable'].includes(code)&&navigator.userActivation?.hasBeenActive===false);
+      stopVRConversation(vrNeedsInteraction?'轻触教室即可恢复语音。':retryOnWeb?'请先在网页允许麦克风。':message);
+      return;
+    }
+    if(state==='listening'&&!vrViewActive()){
+      vrTalk.resumeAfterXR=true;vrCapture.pause();setVRPhase('starting');return;
+    }
+    if(['starting','listening','transcribing'].includes(state))setVRPhase(state,code==='permission_pending'?message:'');
+  },
+});
+function startVRConversation(){
+  if(vrTalk||vrMuted||!vrCapture?.supported||!vrViewActive())return;
+  if(!teacher.connected){
+    if(teacher.configured){
+      setVRPhase('idle',xrVisibility===null?'连接猫老师后即可语音对话。':'请在网页先连接猫老师。');
+      if(xrVisibility===null)openTeacherConnection();
+    }
+    return;
+  }
+  if(pending){setVRPhase('waiting','上一题回答中…');return;}
+  vrNeedsInteraction=false;
+  cancelReadAloud();
+  vrTalk={reply:null,timer:null,cloudStarted:false,resumeAfterXR:false};
+  void vrCapture.start();
+}
+function wakeVRAudio(){
+  if(!vrViewActive()||vrMuted||!teacher.connected)return;
+  if(vrNeedsInteraction&&!vrTalk)startVRConversation();
+  vrCapture?.wake();
+  if(vrTalk&&voiceRoom===vrTalk&&vrVoicePhase==='blocked'){
+    if(vrTalk.systemSpeech){
+      const text=vrTalk.systemSpeech;vrTalk.systemSpeech=null;speakBrowser(text);
+    }else cloudVoice.resume();
+  }else if(!vrOutputPrimed&&cloudVoice){
+    vrOutputPrimed=true;cloudVoice.unlock();
+  }
+}
+function toggleVRConversation(){
+  if(vrTalk){
+    vrMuted=true;vrResumeWhenVisible=false;stopVRConversation();
+    return;
+  }
+  if(!vrViewActive()||!vrCapture.supported||!teacher.configured)return;
+  vrMuted=false;
+  startVRConversation();
+  wakeVRAudio();
+}
+function closeVoiceWhileHidden(){
+  if(!vrTalk)return;
+  vrResumeWhenVisible=!vrMuted;
+  stopVRConversation('麦克风已暂停');
+}
+function resumeVoiceWhenVisible(){
+  if(!vrResumeWhenVisible||!vrViewActive())return;
+  vrResumeWhenVisible=false;
+  startVRConversation();
+}
+function syncXRVoiceVisibility(visibility){
+  xrVisibility=visibility;
+  if(visibility==='visible'){
+    if(vrTalk?.resumeAfterXR){
+      vrTalk.resumeAfterXR=false;
+      vrCapture.listen();
+    }
+    resumeVoiceWhenVisible();
+  }else if(vrTalk&&vrVoicePhase==='starting'){
+    // A trusted microphone permission dialog may temporarily blur WebXR.
+    vrTalk.resumeAfterXR=true;vrCapture.pause();
+  }else closeVoiceWhileHidden();
+}
+$('#vr-voice').addEventListener('click',toggleVRConversation);
+for(const eventName of ['pointerdown','pointerup','keydown']){
+  $('#universe').addEventListener(eventName,wakeVRAudio);
+}
+updateMode();
+if(document.hidden&&currentMode==='vr')vrResumeWhenVisible=true;
+
+async function runTurn(turn,retry=false,displayQuestion=turn.message,talk=null){
   if(pending)return;
   learningRest='idle';cancelReadAloud();
   dictation?.cancel();dictation?.forget();
@@ -376,7 +595,7 @@ async function runTurn(turn,retry=false,displayQuestion=turn.message){
   if(!retry){const message=addMessage('你',displayQuestion,true);appendAttachmentImages(message,turn.attachments);}
   const typing=addMessage(teacher.configured?(turn.attachments?.length?'猫老师 · 正在看题…':'猫老师 · 正在想一想'):'猫老师 · 准备示例中','⋯');typing.classList.add('thinking-message');
   $('#messages').setAttribute('aria-busy','true');
-  activeReply=new AbortController();$('#chat-cancel').hidden=!teacher.configured;syncTeacherLearningState();
+  activeReply=new AbortController();if(talk)talk.reply=activeReply;$('#chat-cancel').hidden=!teacher.configured;syncTeacherLearningState();
   // The authenticated reply carries voice capability; older gateways are
   // checked by speak() only when needed, without a competing per-turn probe.
   const replyConnection=teacher.token;
@@ -388,15 +607,22 @@ async function runTurn(turn,retry=false,displayQuestion=turn.message){
       if(result.attachmentNotice)toast(result.attachmentNotice);
       if(result.finishReason==='length')toast('这次回答达到了长度上限，可以接着追问。');
     }else{await new Promise(resolve=>setTimeout(resolve,650));answer=respond(displayQuestion,turn.topic);notes=lessonNotes(answer);}
+    if(talk&&(talk!==vrTalk||activeReply.signal.aborted)){typing.remove();return;}
     typing.remove();const replyItem=addMessage(teacherLabel(),answer,false,true);addModelSuggestions(replyItem,answer);
     if(notes)lessonBoards.set(turn.topic,notes);else lessonBoards.delete(turn.topic);
     syncBoard();
     learningRest='settled';
     // One acknowledgement for the completed answer, never a tap/wink per reply.
-    if(currentMode!=='home'&&!document.hidden&&!connectDialog.open)setTeacherLearningState('responding');
+    if((talk?vrViewActive():currentMode!=='home'&&!document.hidden)&&!connectDialog.open)setTeacherLearningState('responding');
+    if(talk)return answer;
     if(currentMode==='classroom')speak(answer);
   }catch(error){
     learningRest='idle';
+    if(talk){
+      typing.remove();
+      if(talk!==vrTalk||error.code==='cancelled')return;
+      throw error;
+    }
     if(teacher.configured&&teacher.token!==replyConnection){typing.remove();if(error.code==='unauthorized'){if(!input.value){input.value=displayQuestion;attachments?.restore(turn.attachments);}openTeacherConnection();}return;}
     typing.remove();const item=addMessage('连接提示',error.message);item.classList.add('message-error');
     if(error.code==='unauthorized')openTeacherConnection();
@@ -413,8 +639,10 @@ async function runTurn(turn,retry=false,displayQuestion=turn.message){
     }
     if(!input.value){input.value=displayQuestion;attachments?.restore(turn.attachments);}
   }finally{
+    if(talk)talk.reply=null;
     pending=false;activeReply=null;attachments?.lock(false);syncMolecularScene();syncComposer();$('#chat-reset').disabled=false;$('#chat-cancel').hidden=true;
     $('#messages').setAttribute('aria-busy','false');updateConnection();if(currentMode==='classroom')input.focus({preventScroll:true});
+    if(!vrTalk&&vrVoicePhase==='waiting')startVRConversation();
   }
 }
 $('#chat-form').addEventListener('submit',async e=>{
@@ -448,7 +676,23 @@ $('#chat-input').addEventListener('keydown',e=>{
 });
 $('#immersive-btn').addEventListener('click',async()=>{
   if(xrSupported&&space){
-    try{await space.enterImmersive();}catch(e){toast('未能进入头显：'+e.message);}return;
+    if(openingVR)return;
+    wakeVRAudio();
+    openingVR=true;
+    if(vrTalk){
+      if(['starting','listening'].includes(vrVoicePhase)){
+        vrTalk.resumeAfterXR=true;vrCapture.pause();setVRPhase('starting');
+      }else stopVRConversation();
+    }
+    try{await space.enterImmersive();}
+    catch(e){xrVisibility=null;toast('未能进入头显：'+e.message);}
+    finally{
+      openingVR=false;
+      if(xrVisibility===null&&vrTalk?.resumeAfterXR&&vrViewActive()){
+        vrTalk.resumeAfterXR=false;vrCapture.listen();
+      }
+    }
+    return;
   }
   try{
     if(document.fullscreenElement)await document.exitFullscreen();
@@ -457,10 +701,15 @@ $('#immersive-btn').addEventListener('click',async()=>{
   }catch{toast('此浏览器暂时无法进入全屏。');}
 });
 document.addEventListener('fullscreenchange',()=>{if(!xrSupported)$('#immersive-btn').innerHTML=document.fullscreenElement?'退出全屏 ⤢':'全屏 ⤢';});
-document.addEventListener('visibilitychange',()=>{if(document.hidden){dictation?.cancel();cancelReadAloud();}syncTeacherLearningState();});
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden&&xrVisibility===null&&!openingVR){closeVoiceWhileHidden();dictation?.cancel();cancelReadAloud();}
+  if(!document.hidden&&xrVisibility===null)resumeVoiceWhenVisible();
+  syncTeacherLearningState();
+});
 document.addEventListener('keydown',e=>{
   if(e.key!=='Escape')return;
   if(studentAvatarMenu.open){studentAvatarMenu.open=false;studentAvatarMenu.querySelector('summary').focus();return;}
+  if(vrTalk){vrMuted=true;stopVRConversation();return;}
   if(!$('dialog[open]')&&currentMode!=='home'&&!document.fullscreenElement)navigate('home');
 });
 
@@ -471,7 +720,7 @@ function fallback(message){
 const sceneStartupTimer=setTimeout(()=>{
   if(!space)fallback('三维教室资源载入较慢，可刷新重试。仍可使用文字课堂和真人教室。');
 },45000);
-import('./space-scene.js?v=resource-cache-83').then(async({createSpace})=>{
+import('./space-scene.js?v=vr-mic-86').then(async({createSpace})=>{
   clearTimeout(sceneStartupTimer);
   space=createSpace($('#universe'),(state,detail)=>{
     if(state==='ready'){
@@ -498,8 +747,19 @@ import('./space-scene.js?v=resource-cache-83').then(async({createSpace})=>{
     }
     if(state==='lost')fallback('3D 画面暂时中断。请刷新恢复，仍可使用文字课堂和真人教室。');
     if(state==='restored'){document.body.classList.remove('fallback');$('#fallback-note').hidden=true;}
-    if(state==='xr-start'){$('#xr-status').textContent='单人头显空间，已在课桌座位处定位。';}
-    if(state==='xr-end'){$('#xr-status').textContent='课桌座位视角，拖动或方向键环视。';}
+    if(state==='vr-voice-toggle')toggleVRConversation();
+    if(state==='vr-voice-interaction')wakeVRAudio();
+    if(state==='xr-visibility')syncXRVoiceVisibility(detail);
+    if(state==='xr-start'){
+      syncXRVoiceVisibility(detail);
+      if(detail==='visible')startVRConversation();
+      else if(!vrTalk&&!vrMuted)vrResumeWhenVisible=true;
+      $('#xr-status').textContent='单人头显空间，已在课桌座位处定位。';
+    }
+    if(state==='xr-end'){
+      xrVisibility=null;vrResumeWhenVisible=false;stopVRConversation('语音已关闭');
+      $('#xr-status').textContent='课桌座位视角，拖动或方向键环视。';
+    }
   });
   if(readAloud&&readAloud.phase!=='queued'){
     setTeacherSpeech('start',{text:readAloud.text});

@@ -5,6 +5,7 @@ import {createSpaceSky} from './space-sky.js?v=medieval-lounge-40';
 import {createLocalStudentBody} from './live/student-vr-body.js?v=xr-ink-76';
 import {createXRAvatarMenu} from './live/xr-avatar-menu.js?v=frog-seat-61';
 import {avatarPreference} from './live/avatar-preference.js?v=frog-seat-61';
+import {createXRTeacherConversation} from './live/xr-teacher-conversation.js?v=vr-mic-86';
 import {drawBoardVisual} from './whiteboard-art.js?v=graphic-board-75';
 import {createXRRoomMovement} from './live/xr-room-movement.js?v=xr-ink-76';
 import {createPointerBoardInk,createXRBoardInk,paintBoardStroke} from './live/xr-board-ink.js?v=shared-ink-77';
@@ -38,6 +39,7 @@ export function createSpace(container, onState=()=>{}) {
   let molecularState={ids:[],dipole:false},moleculeDragging=false;
   let mode='home',zoom=1,dragX=0,dragY=0,pointerX=0,pointerY=0;
   let moving=false,lastX=0,lastY=0,lastTime=0,frameTime=0,session=null,openingXR=false,xrAvatarMenu=null;
+  let xrConversation=null,conversationState={label:'语音对话',active:false,disabled:false};
   const seatedMenuView=()=>({position:seatPosition.toArray(),yaw:-seatBaseYaw});
   let boardTitle='Stay curious.', boardSubtitle='Every question is a beginning.',boardLesson=null;
   let writingView=false,xrDraft=null,xrWalking=false;
@@ -359,6 +361,7 @@ export function createSpace(container, onState=()=>{}) {
     seatPosition.copy(nextSeatPosition);
     placeTeacher(true);
     pose();
+    if(session)xrConversation?.attach(session,seatedMenuView());
   }
   function resize(){const w=container.clientWidth,h=container.clientHeight;renderer.setSize(w,h);spaceSky.resize(h,renderer.getPixelRatio());camera.aspect=w/h;camera.updateProjectionMatrix();pose();}
   const observer=new ResizeObserver(resize);observer.observe(container);resize();snapView();
@@ -554,6 +557,7 @@ export function createSpace(container, onState=()=>{}) {
     });
     if(referenceSpace&&!xrSeatPending){
       xrAvatarMenu?.update(xrFrame,referenceSpace);
+      xrConversation?.update(xrFrame,referenceSpace);
     }
     renderer.render(scene,camera);
   });
@@ -581,19 +585,30 @@ export function createSpace(container, onState=()=>{}) {
         targetMatrix.fromArray(targetPose.transform.matrix).premultiply(rig.matrixWorld);
         teacherRay.ray.origin.setFromMatrixPosition(targetMatrix);
         teacherRay.ray.direction.set(0,0,-1).transformDirection(targetMatrix);
-        if(xrAvatarMenu?.hitTest(teacherRay))return;
+        if(xrAvatarMenu?.hitTest(teacherRay)||xrConversation?.hitTest(teacherRay))return;
         if(teacher.hitTest(teacherRay,true)&&!moleculeStage.hitTest(teacherRay))teacher.react('tap');
       }
       const resetSeat=()=>{
         xrSeatPending=true;xrWalking=false;movement.reset();xrInk.cancel();
         studentBody.setSeat(seat);studentBody.resetInput();
       };
+      const updateVisibility=()=>onState('xr-visibility',active.visibilityState);
+      const wakeConversation=event=>{
+        // The mic control handles its own click. Waking it on selectstart
+        // as well would start and immediately mute a previously blocked mic.
+        if(active.visibilityState==='visible'&&!xrConversation?.hitsEvent(event))onState('vr-voice-interaction');
+      };
+      active.addEventListener('visibilitychange',updateVisibility);
+      active.addEventListener('selectstart',wakeConversation);
       // Read the menu hit before its own selection handler opens or closes it.
       active.addEventListener('select',selectTeacher,true);
       function restoreSeat(){
         referenceSpace?.removeEventListener('reset',resetSeat);
+        active.removeEventListener('visibilitychange',updateVisibility);
+        active.removeEventListener('selectstart',wakeConversation);
         active.removeEventListener('select',selectTeacher,true);
         xrAvatarMenu?.attach(null);
+        xrConversation?.attach(null);
         xrInk.attach(null);inkModels.attachXR(null);movement.reset();xrWalking=false;
         xrSeatPending=false;studentBody.setSeat(seat);studentBody.setVisible(mode==='vr');studentBody.resetInput();
         rig.position.set(0,0,0);rig.rotation.set(0,0,0);pose();
@@ -618,7 +633,12 @@ export function createSpace(container, onState=()=>{}) {
         ()=>avatarPreference.current,avatar=>avatarPreference.select(avatar),
         {unlocked:()=>avatarPreference.unlocked,language:'zh'});
       xrAvatarMenu.attach(active,seatedMenuView());
-      onState('xr-start');
+      xrConversation??=createXRTeacherConversation(scene,rig,()=>renderer.xr.getReferenceSpace(),source=>{
+        if(!xrSeatPending&&!xrInk.owns(source)&&!inkModels.grabbing)onState('vr-voice-toggle');
+      });
+      xrConversation.setState(conversationState);
+      xrConversation.attach(active,seatedMenuView());
+      onState('xr-start',active.visibilityState);
     }finally{
       openingXR=false;
     }
@@ -627,5 +647,6 @@ export function createSpace(container, onState=()=>{}) {
   teacher.load();
   return {setMode,setBoard,setLesson,setMolecularScene,resize,greetTeacher:()=>teacher.react('tap'),setTeacherSpeech:event=>teacher.setSpeech(event),setTeacherLearningState:state=>teacher.setLearningState(state),
     clearBoardInk(){xrInk.cancel();pointerInk.clear();localBoard.clear();setWritingView(false);},
+    setConversationState(state){conversationState=state;xrConversation?.setState(state);},
     immersiveSupported,enterImmersive,async endImmersive(){if(session)await session.end();}};
 }
