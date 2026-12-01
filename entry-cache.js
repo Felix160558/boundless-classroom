@@ -2,15 +2,10 @@ const panel=document.getElementById('entry-cache');
 const status=document.getElementById('entry-cache-status');
 const progress=document.getElementById('entry-cache-progress');
 const percent=document.getElementById('entry-cache-percent');
-const english=document.documentElement.lang.startsWith('en');
-const labels=english?{
-  classroom:'Preparing the home and AI classroom',
-  reservation:'Preparing Reservation and classrooms',
-  avatars:'Preparing avatars and models',
-}:{
-  classroom:'正在准备首页和猫老师教室',
-  reservation:'正在准备 Reservation 和多人教室',
-  avatars:'正在准备角色与模型',
+const labels={
+  classroom:'Lighting the classroom',
+  reservation:'Opening the common room',
+  avatars:'Unpacking the avatars',
 };
 
 function within(promise,milliseconds,fallback){
@@ -23,10 +18,18 @@ function within(promise,milliseconds,fallback){
 
 function showResult(failed){
   if(!panel)return;
-  status.textContent=english?(failed?'Some resources will load on demand':'Resources are ready'):
-    (failed?'部分资源将在使用时加载':'资源已准备好');
-  if(failed){progress.hidden=true;percent.hidden=true;}
-  setTimeout(()=>{panel.hidden=true;},failed?2100:650);
+  status.textContent=failed?'Loading the rest as you go':'All set';
+  if(failed){
+    progress.hidden=true;
+    percent.hidden=true;
+  }else{
+    progress.value=100;
+    percent.textContent='100%';
+  }
+  setTimeout(()=>{
+    panel.dataset.leaving='';
+    setTimeout(()=>{panel.hidden=true;},320);
+  },failed?2000:650);
 }
 
 async function prepare(){
@@ -35,6 +38,7 @@ async function prepare(){
       if(panel)panel.hidden=true;
       return;
     }
+    if(panel)panel.hidden=false;
     const workers=navigator.serviceWorker;
     const url=new URL('./resource-cache-worker.js',import.meta.url);
     const scope=new URL('./',url).href;
@@ -53,7 +57,7 @@ async function prepare(){
       if(!panel||data?.type!=='progress'||!(data.total>0))return;
       const label=labels[data.group];
       if(label&&status.textContent!==label)status.textContent=label;
-      const value=Math.max(0,Math.min(100,Math.floor(data.loaded/data.total*100)));
+      const value=Math.max(0,Math.min(99,Math.floor(data.loaded/data.total*100)));
       if(progress.value!==value||!progress.hasAttribute('value')){
         progress.value=value;
         percent.textContent=value+'%';

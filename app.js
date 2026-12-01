@@ -478,9 +478,9 @@ import('./space-scene.js?v=resource-cache-83').then(async({createSpace})=>{
       document.body.classList.remove('fallback');$('#fallback-note').hidden=true;$('#scene-loading').hidden=true;
     }
     if(state==='teacher-loading'){
-      const indicator=$('#scene-loading');indicator.replaceChildren(document.createElement('span'),document.createTextNode(' 正在载入你的猫老师'));indicator.hidden=false;
+      const indicator=$('#scene-loading');indicator.replaceChildren(document.createElement('span'),document.createTextNode(' Getting Cat Teacher ready'));indicator.hidden=false;
     }
-    if(state==='teacher-progress')$('#scene-loading').lastChild.textContent=' 正在载入你的猫老师 · '+detail+'%';
+    if(state==='teacher-progress')$('#scene-loading').lastChild.textContent=' Getting Cat Teacher ready · '+detail+'%';
     if(state==='teacher-ready')$('#scene-loading').hidden=true;
     if(state==='teacher-gaussian-ready')$('#universe').dataset.teacherAppearance='gaussian';
     if(state==='teacher-gaussian-error')toast('猫老师的动态高斯暂未载入，可刷新重试。');

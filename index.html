@@ -9,11 +9,11 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23080c12'/%3E%3Ctext x='32' y='44' text-anchor='middle' font-size='46' fill='%23f3f0e8'%3E∞%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="./katex-local.css">
   <link rel="stylesheet" href="./styles.css?v=frog-peer-74">
-  <link rel="stylesheet" href="./entry-cache.css?v=resource-cache-83">
+  <link rel="stylesheet" href="./entry-cache.css?v=welcome-cat-84">
   <link rel="modulepreload" href="./space-scene.js?v=resource-cache-83">
   <link rel="modulepreload" href="./three.module.min.js">
   <link rel="modulepreload" href="./meshopt_decoder.mjs">
-  <script type="module" src="./entry-cache.js?v=resource-cache-83" data-app="./app.js?v=resource-cache-83"></script>
+  <script type="module" src="./entry-cache.js?v=welcome-cat-84" data-app="./app.js?v=welcome-cat-84"></script>
   <noscript><style>.entry-cache{display:none}</style></noscript>
 </head>
 <body data-mode="home">
@@ -54,6 +54,16 @@
         <p class="entry-index">02 <span>MAKE TIME FOR CURIOSITY</span></p>
         <a class="entry-button" id="open-book" href="./live/?v=shared-ink-77"><span>Reservation</span></a>
         <div class="entry-line" aria-hidden="true"></div>
+      </div>
+      <div class="entry-cache" id="entry-cache" lang="en" hidden>
+        <img class="entry-cache-teacher" src="./assets/mini-cat-teacher.webp" alt="" width="42" height="66">
+        <div class="entry-cache-details">
+          <div class="entry-cache-caption">
+            <span id="entry-cache-status" role="status">Getting ready</span>
+            <span id="entry-cache-percent" aria-hidden="true"></span>
+          </div>
+          <progress id="entry-cache-progress" aria-label="Classroom download progress" max="100"></progress>
+        </div>
       </div>
       <div class="stage-coordinate" aria-hidden="true"><i></i> THE FIRST CLASSROOM <span>001</span></div>
       <div class="home-footer"><span class="edition"><i></i> AN OPEN LEARNING EXPERIMENT</span><span>Love, Share and Peace.</span><span class="footer-right">FREE TO LEARN. FREE TO SHARE.</span></div>
@@ -117,14 +127,7 @@
     <div id="whiteboard-notes" class="sr-only" role="region" aria-label="白板重点" aria-live="polite" hidden></div>
   </main>
 
-  <div class="entry-cache" id="entry-cache">
-    <div class="entry-cache-caption">
-      <span id="entry-cache-status" role="status">正在准备教室资源</span>
-      <span id="entry-cache-percent" aria-hidden="true"></span>
-    </div>
-    <progress id="entry-cache-progress" aria-labelledby="entry-cache-status" max="100"></progress>
-  </div>
-  <div class="loading-state" id="scene-loading" role="status"><span></span> 正在点亮第一间教室</div>
+  <div class="loading-state" id="scene-loading" role="status" lang="en"><span></span> Lighting the classroom</div>
   <p class="fallback-note" id="fallback-note" hidden>当前设备无法显示 3D，仍可使用文字课堂和真人教室。</p>
 
   <dialog id="teacher-connect-dialog" aria-labelledby="teacher-connect-title">

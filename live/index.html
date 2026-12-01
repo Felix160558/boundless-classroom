@@ -7,7 +7,7 @@
   <title>The Common Room · Boundless Classroom</title>
   <link rel="stylesheet" href="./live.css?v=frog-peer-74">
   <link rel="stylesheet" href="./room-pointer.css?v=medieval-lounge-40">
-  <link rel="stylesheet" href="../entry-cache.css?v=resource-cache-83">
+  <link rel="stylesheet" href="../entry-cache.css?v=welcome-cat-84">
   <noscript><style>.entry-cache{display:none}</style></noscript>
 </head>
 <body data-station="lounge" data-room-service="https://boundless-shared-classroom.1339089613.workers.dev">
@@ -62,7 +62,19 @@
           <button id="appointment-open" type="button">Open Classroom</button>
         </div>
         <p class="lobby-status" id="lobby-status" role="status"></p>
-        <p class="lounge-hint">Drag to look around · Select a portrait</p>
+        <div class="lounge-footnote">
+          <p class="lounge-hint">Drag to look around · Select a portrait</p>
+          <div class="entry-cache" id="entry-cache" lang="en" hidden>
+            <img class="entry-cache-teacher" src="../assets/mini-cat-teacher.webp" alt="" width="42" height="66">
+            <div class="entry-cache-details">
+              <div class="entry-cache-caption">
+                <span id="entry-cache-status" role="status">Getting ready</span>
+                <span id="entry-cache-percent" aria-hidden="true"></span>
+              </div>
+              <progress id="entry-cache-progress" aria-label="Classroom download progress" max="100"></progress>
+            </div>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -201,13 +213,6 @@
     </form>
   </dialog>
 
-  <div class="entry-cache" id="entry-cache">
-    <div class="entry-cache-caption">
-      <span id="entry-cache-status" role="status">Preparing classroom resources</span>
-      <span id="entry-cache-percent" aria-hidden="true"></span>
-    </div>
-    <progress id="entry-cache-progress" aria-labelledby="entry-cache-status" max="100"></progress>
-  </div>
-  <script type="module" src="../entry-cache.js?v=resource-cache-83" data-app="./live.js?v=shared-ink-77"></script>
+  <script type="module" src="../entry-cache.js?v=welcome-cat-84" data-app="./live.js?v=shared-ink-77"></script>
 </body>
 </html>
