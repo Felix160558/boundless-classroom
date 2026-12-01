@@ -128,6 +128,70 @@ export function createLoungeMirror(parent,scene){
   const biasDistance=.0008;
   let reflecting=false,targetConfigured=false;
 
+  // Clip the glass bounds in the reflected eye's own projection. A near-plane
+  // intersection matters when a headset is close to, or looking along, the glass.
+  const cut=new THREE.Vector4(),ndc=new THREE.Vector2();
+  const corners=Array.from({length:4},()=>new THREE.Vector4());
+  const screenBounds=new THREE.Box2(),crop=new THREE.Matrix4(),visiblePixels=new THREE.Vector2();
+  function includePoint(point){
+    screenBounds.expandByPoint(ndc.set(point.x/point.w,point.y/point.w));
+  }
+  function fitGlassProjection(){
+    viewProjection.multiplyMatrices(mirrorCamera.projectionMatrix,mirrorCamera.matrixWorldInverse)
+      .multiply(glass.matrixWorld);
+    screenBounds.makeEmpty();
+    for(let i=0;i<4;i++){
+      const x=(i===0||i===3)?-.5:.5,y=i<2?-.5:.5;
+      corners[i].set(x*glassWidth,y*glassHeight,0,1).applyMatrix4(viewProjection);
+    }
+    const near=mirrorCamera.near;
+    for(let i=0;i<4;i++){
+      const from=corners[i],to=corners[(i+1)%4];
+      if(from.w>=near)includePoint(from);
+      if((from.w>=near)!==(to.w>=near)){
+        includePoint(cut.copy(from).lerp(to,(near-from.w)/(to.w-from.w)));
+      }
+    }
+    if(screenBounds.isEmpty())return false;
+    // Leave two framebuffer pixels for bilinear sampling around the rim.
+    const padX=4/eyeViewport.z,padY=4/eyeViewport.w;
+    const left=Math.max(-1,screenBounds.min.x-padX),right=Math.min(1,screenBounds.max.x+padX);
+    const bottom=Math.max(-1,screenBounds.min.y-padY),top=Math.min(1,screenBounds.max.y+padY);
+    const width=right-left,height=top-bottom;
+    if(width<=0||height<=0)return false;
+    crop.makeScale(2/width,2/height,1);
+    crop.elements[12]=-(right+left)/width;
+    crop.elements[13]=-(top+bottom)/height;
+    mirrorCamera.projectionMatrix.premultiply(crop);
+    visiblePixels.set(width*.5*eyeViewport.z,height*.5*eyeViewport.w);
+    return true;
+  }
+
+  // Size the shared target using recent demand from both eyes. Reusing it
+  // across small head movements avoids reallocating GPU buffers every frame.
+  let nextSizing=0,peakWidth=0,peakHeight=0,lastImmersive=null;
+  function sizeReflection(renderer){
+    const immersive=renderer.xr.isPresenting,now=performance.now();
+    const modeChanged=immersive!==lastImmersive;
+    if(modeChanged){
+      nextSizing=0;peakWidth=0;peakHeight=0;lastImmersive=immersive;
+    }
+    peakWidth=Math.max(peakWidth,visiblePixels.x);
+    peakHeight=Math.max(peakHeight,visiblePixels.y);
+    if(now<nextSizing)return;
+    const limit=Math.min(renderer.capabilities.maxTextureSize,immersive?1536:2048);
+    const areaBudget=immersive?1536*1024:2048*1280;
+    const scale=Math.min(immersive?1:1.2,limit/Math.max(peakWidth,peakHeight),
+      Math.sqrt(areaBudget/(peakWidth*peakHeight)));
+    const width=Math.min(limit,Math.max(64,Math.ceil(peakWidth*scale/64)*64));
+    const heightLimit=Math.min(limit,64*Math.floor(areaBudget/(width*64)));
+    const height=Math.min(heightLimit,Math.max(64,Math.ceil(peakHeight*scale/64)*64));
+    if(modeChanged||width>target.width||height>target.height||width<target.width*.78||height<target.height*.78){
+      target.setSize(width,height);
+    }
+    peakWidth=0;peakHeight=0;nextSizing=now+350;
+  }
+
   glass.onBeforeRender=(renderer,world,camera)=>{
     if(reflecting||world!==scene||!camera.isPerspectiveCamera)return;
     origin.setFromMatrixPosition(glass.matrixWorld);
@@ -153,6 +217,8 @@ export function createLoungeMirror(parent,scene){
     // Reflection flips the horizontal basis. Flip the principal point along
     // with it so the full asymmetric XR eye frustum still covers the glass.
     mirrorCamera.projectionMatrix.elements[8]*=-1;
+    eyeViewport.copy(camera.viewport??renderer.getCurrentViewport(eyeViewport));
+    if(eyeViewport.z<=0||eyeViewport.w<=0||!fitGlassProjection())return;
     textureMatrix.copy(bias).multiply(mirrorCamera.projectionMatrix)
       .multiply(mirrorCamera.matrixWorldInverse).multiply(glass.matrixWorld);
 
@@ -174,21 +240,15 @@ export function createLoungeMirror(parent,scene){
 
     const previous=renderer.getRenderTarget();
     const face=renderer.getActiveCubeFace(),lod=renderer.getActiveMipmapLevel();
-    eyeViewport.copy(camera.viewport??renderer.getCurrentViewport(eyeViewport));
     const xr=renderer.xr.enabled;
     const shadowAuto=renderer.shadowMap.autoUpdate,shadowDirty=renderer.shadowMap.needsUpdate;
-    const cap=renderer.xr.isPresenting?768:1024;
-    const limit=Math.min(cap,renderer.capabilities.maxTextureSize);
-    const scale=Math.min(.86,limit/Math.max(1,eyeViewport.z,eyeViewport.w));
-    const size=pixels=>Math.min(limit,Math.max(128,Math.floor(pixels*scale/64)*64));
-    const width=size(eyeViewport.z),height=size(eyeViewport.w);
     if(!targetConfigured){
       targetConfigured=true;
       if(!renderer.extensions.has('EXT_color_buffer_float')&&!renderer.extensions.has('EXT_color_buffer_half_float')){
         target.texture.type=THREE.UnsignedByteType;
       }
     }
-    if(target.width!==width||target.height!==height)target.setSize(width,height);
+    sizeReflection(renderer);
 
     reflecting=true;
     glass.visible=false;

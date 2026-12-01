@@ -1,6 +1,6 @@
 import * as THREE from '../three.module.min.js';
 import {createBlockStudent} from './block-student.js?v=block-vr-56';
-import {LOUNGE_MIRROR_LAYER} from './lounge-mirror.js?v=frog-peer-74';
+import {LOUNGE_MIRROR_LAYER} from './lounge-mirror.js?v=mirror-clarity-87';
 
 const floorY=-1.92;
 const standingHeight=1.84;

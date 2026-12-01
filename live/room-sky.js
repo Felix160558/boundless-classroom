@@ -2,8 +2,8 @@ import * as THREE from '../three.module.min.js';
 import {createSpaceSky} from '../space-sky.js?v=medieval-lounge-40';
 import {BOARD_DEPTH, createStationCabin} from './station-cabin.js?v=trio-classroom-50';
 import {createCastleLounge} from './castle-lounge.js?v=star-window-41';
-import {createLoungeMirror} from './lounge-mirror.js?v=frog-peer-74';
-import {createLoungeMirrorAvatar} from './lounge-mirror-avatar.js?v=frog-peer-74';
+import {createLoungeMirror} from './lounge-mirror.js?v=mirror-clarity-87';
+import {createLoungeMirrorAvatar} from './lounge-mirror-avatar.js?v=mirror-clarity-87';
 
 import {createPreviewMolecules} from './preview-molecules.js?v=shared-ink-77';
 import {createPointerBoardInk,createXRBoardInk} from './xr-board-ink.js?v=shared-ink-77';
@@ -296,7 +296,7 @@ function startStation() {
       camera.position.fromArray(view.position);
       if (mirrorFocused&&!inClassroom()) {
         mirror.glass.getWorldPosition(mirrorCenter);
-        camera.position.set(mirrorCenter.x-2.75,-.13,mirrorCenter.z);
+        camera.position.set(mirrorCenter.x-1.8,-.13,mirrorCenter.z);
       }
       if (inClassroom() && roomSeat==='student-2' && avatarPreference.current==='frog-girl') {
         // The side chair is next to the desk. A small lean into the aisle
@@ -318,7 +318,7 @@ function startStation() {
   mirrorButton.addEventListener('click',()=>{
     if(inClassroom()||xrSession)return;
     mirrorButton.closest('details').open=false;
-    mirrorFocused=true;yaw=-Math.PI/2;pitch=-.14;pose();
+    mirrorFocused=true;yaw=-Math.PI/2;pitch=-.22;pose();
     centerButton.focus({preventScroll:true});
   });
 
