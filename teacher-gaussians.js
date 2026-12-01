@@ -264,7 +264,8 @@ function appendLayer(mesh, data, offset, count, face, kind, moved, vertexCount) 
   };
 
   const position = new THREE.Vector3();
-  let previousVersion = -1, previousNormals = -1, previousWeights = [];
+  let previousVersion = -1, previousNormals = -1;
+  const previousWeights = new Float32Array(mesh.morphTargetInfluences?.length ?? 0);
   function dirty(attribute) {
     attribute.clearUpdateRanges();
     attribute.addUpdateRange(0, moving * 3);
@@ -289,7 +290,7 @@ function appendLayer(mesh, data, offset, count, face, kind, moved, vertexCount) 
       }
       previousVersion = attributes.position.version;
       previousNormals = attributes.normal.version;
-      previousWeights = weights.slice();
+      previousWeights.set(weights);
       dirty(root);
       if (normals) dirty(direction);
     },

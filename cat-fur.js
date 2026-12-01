@@ -57,6 +57,7 @@ function makeGroom(mesh,data,count,offset,head){
   const roots=new Float32Array(count*3),normals=new Float32Array(count*3),flows=new Float32Array(count*3),colors=new Float32Array(count*3),dimensions=new Float32Array(count*2),seeds=new Float32Array(count);
   const headWeights=new Float32Array(count);
   const anchors=[],moving=[mesh.userData.tailVertexSet,mesh.userData.teacherArmVertexSet,mesh.userData.teacherBreathVertexSet].filter(Boolean);
+  const seam=mesh.userData.mouthSeam;
   const sleeve=mesh.geometry.getAttribute('teacherSleeveRepair');
   const facePaint=head&&mesh.geometry.getAttribute('teacherFrameRepair')?.array;
   const a=new THREE.Vector3(),b=new THREE.Vector3(),c=new THREE.Vector3(),na=new THREE.Vector3(),nb=new THREE.Vector3(),nc=new THREE.Vector3();
@@ -108,12 +109,8 @@ function makeGroom(mesh,data,count,offset,head){
       dimensions[i*2]*=1-weight;dimensions[i*2+1]*=1-weight;
     }
     // Omit only strands whose old triangle now crosses the real lip seam.
-    const seam=mesh.userData.mouthSeam;
-    if(seam&&Math.abs(point.x-seam.center)<seam.width&&point.z>.100){
-      const p=mesh.geometry.attributes.position,ids=[anchor.i,anchor.j,anchor.k];
-      const signs=ids.map(id=>p.getY(id)-seam.y(p.getX(id)));
-      if(Math.min(...signs)<0&&Math.max(...signs)>=0){dimensions[i*2]=0;dimensions[i*2+1]=0;}
-    }
+    const crossesMouth=seam?.crosses(anchor.i,anchor.j,anchor.k);
+    if(crossesMouth){dimensions[i*2]=0;dimensions[i*2+1]=0;}
     for(let k=0;k<3;k++)colors[i*3+k]=linear(view.getUint8(p+28+k)/255);
     if(facePaint){
       const {i:a,j:b,k:c,u,v}=anchor,w=1-u-v;
@@ -123,7 +120,7 @@ function makeGroom(mesh,data,count,offset,head){
     }
     seeds[i]=view.getUint8(p+31)/255;
     const movingFace=(mesh.geometry.morphAttributes.position||[]).some(morph=>[anchor.i,anchor.j,anchor.k].some(index=>Math.abs(morph.getX(index))+Math.abs(morph.getY(index))+Math.abs(morph.getZ(index))>1e-9));
-    if(movingFace||[anchor.i,anchor.j,anchor.k].some(index=>moving.some(region=>region.has(index))))anchors.push(anchor);
+    if(!crossesMouth&&(movingFace||[anchor.i,anchor.j,anchor.k].some(index=>moving.some(region=>region.has(index)))))anchors.push(anchor);
   }
   for(const [name,array,size] of [['root',roots,3],['strandNormal',normals,3],['flow',flows,3],['strandColor',colors,3],['dimensions',dimensions,2],['variation',seeds,1],['headWeight',headWeights,1]]){
     const attribute=new THREE.InstancedBufferAttribute(array,size);
@@ -136,11 +133,11 @@ function makeGroom(mesh,data,count,offset,head){
   const uniforms={headPose:{value:mesh.userData.headPoseMatrix||new THREE.Matrix4()}};
   const material=new THREE.ShaderMaterial({vertexShader,fragmentShader,uniforms,transparent:true,depthWrite:false,side:THREE.DoubleSide,toneMapped:false});
   const fur=new THREE.Mesh(geometry,material);fur.name=head?'Face fine undercoat':'Body fine undercoat';fur.frustumCulled=false;fur.renderOrder=2;fur.userData.teacherDetail=true;mesh.add(fur);
-  let previousWeights=[];
+  const previousWeights=new Float32Array(mesh.morphTargetInfluences?.length||0);
   return ()=>{
     const weights=mesh.morphTargetInfluences||[];
     if(!anchors.length||head&&weights.length===previousWeights.length&&weights.every((weight,index)=>Math.abs(weight-previousWeights[index])<.00001))return;
-    previousWeights=weights.slice();
+    previousWeights.set(weights);
     for(const anchor of anchors)resolve(anchor,true);
     for(const key of ['root','strandNormal','flow'])geometry.getAttribute(key).needsUpdate=true;
   };

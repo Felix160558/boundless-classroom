@@ -1,5 +1,5 @@
 import * as THREE from './three.module.min.js';
-import {prepareHeadMesh,bindHead,createTeacherPresence} from './cat-presence.js?v=teacher-face-53';
+import {prepareHeadMesh,bindHead,createTeacherPresence,TEACHER_WARM_SMILE_PEAK} from './cat-presence.js?v=smile-contour-82';
 import {createTeacherArm} from './cat-teacher-arm.js?v=teacher-gaussian-51';
 import {attachTeacherAccessories} from './cat-teacher-accessories.js?v=teacher-face-53';
 import {repairTeacherSleeve} from './cat-teacher-sleeve.js?v=teacher-detail-52';
@@ -30,6 +30,11 @@ function splitLipSeam(mesh){
   const morphs=(geometry.morphAttributes.position||[]).map(a=>({size:3,values:Array.from({length:a.count*3},(_,i)=>a[['getX','getY','getZ'][i%3]](Math.floor(i/3)))}));
   const pos=attributes.find(a=>a.name==='position').values;
   const fields=[...attributes,...morphs],sides=new Map(),pairs=new Map(),index=[];
+  const originalVertexCount=pos.length/3,cutTriangles=new Set();
+  function triangleKey(a,b,c){
+    const first=Math.min(a,b,c),last=Math.max(a,b,c),middle=a+b+c-first-last;
+    return (first*originalVertexCount+middle)*originalVertexCount+last;
+  }
   const sign=i=>pos[i*3+1]-mouthProfile.y(pos[i*3]);
   function edge(a,b){
     if(a>b)[a,b]=[b,a];const key=a+':'+b;
@@ -58,13 +63,15 @@ function splitLipSeam(mesh){
   for(let i=0;i<original.count;i+=3){
     const tri=[original.getX(i),original.getX(i+1),original.getX(i+2)],f=tri.map(sign);
     const local=tri.every(v=>Math.abs(pos[v*3]-mouthProfile.center)<.030&&pos[v*3+2]>.100&&pos[v*3+2]<.126);
-    if(local&&Math.min(...f)<0&&Math.max(...f)>=0){part(tri,true);part(tri,false);}else index.push(...tri);
+    if(local&&Math.min(...f)<0&&Math.max(...f)>=0){
+      cutTriangles.add(triangleKey(...tri));part(tri,true);part(tri,false);
+    }else index.push(...tri);
   }
   for(const a of attributes)geometry.setAttribute(a.name,new THREE.Float32BufferAttribute(a.values,a.size));
   geometry.morphAttributes.position=morphs.map(a=>new THREE.Float32BufferAttribute(a.values,3));
   geometry.setIndex(index);geometry.computeBoundingBox();geometry.computeBoundingSphere();
   const seam=[...pairs.values()].filter(p=>Math.abs(p.x-mouthProfile.center)<=mouthProfile.width+.001).sort((a,b)=>a.x-b.x);
-  mesh.userData.mouthSeam=mouthProfile;
+  mesh.userData.mouthSeam={crosses:(a,b,c)=>cutTriangles.has(triangleKey(a,b,c))};
   return {sides,seam};
 }
 
@@ -96,7 +103,7 @@ function createOralDetail(mesh,seam){
     tooth.name=side<0?'Left upper canine':'Right upper canine';tooth.frustumCulled=false;detail.add(tooth);teeth.push({tooth,bind:binding(mouthProfile.center+side*.007)});
   }
   return amount=>{
-    detail.visible=amount>.004;if(!detail.visible)return;
+    detail.visible=amount>.012;if(!detail.visible)return;
     for(let i=0;i<=segments;i++){
       read(samples[i],'upper',upper);read(samples[i],'lower',lower);
       const depth=.0065*Math.pow(Math.sin(Math.PI*i/segments),.5);
@@ -108,45 +115,91 @@ function createOralDetail(mesh,seam){
       }
     }
     geometry.attributes.position.needsUpdate=true;
-    for(const {tooth,bind} of teeth){read(bind,'upper',upper);tooth.position.copy(upper);tooth.position.y+=.00065;tooth.position.z-=.0019;}
+    for(const {tooth,bind} of teeth){
+      read(bind,'upper',upper);read(bind,'lower',lower);
+      const visibleLength=THREE.MathUtils.clamp((upper.y-lower.y-.00055)/.0026,0,1);
+      tooth.visible=amount>.29&&visibleLength>.2;
+      if(!tooth.visible)continue;
+      tooth.scale.y=visibleLength;
+      tooth.position.copy(upper);tooth.position.y+=.00065;tooth.position.z-=.0022;
+    }
   };
 }
 
-// Two localized mouth poses share the original face and its texture.
+// Local jaw and lip shapes share the original face and its texture.
 // Install before the first draw: eyes, nose, glasses and head scale stay fixed.
 function createSpeechMouth(mesh){
   const {sides,seam}=splitLipSeam(mesh);
   const geometry=mesh.geometry,position=geometry.getAttribute('position');
   const opening=new Float32Array(position.count*3),rounding=new Float32Array(position.count*3);
+  const spreading=new Float32Array(position.count*3),pressing=new Float32Array(position.count*3);
+  const tucking=new Float32Array(position.count*3),smileCorners=new Float32Array(position.count*3);
   const smooth=(a,b,x)=>{const t=THREE.MathUtils.clamp((x-a)/(b-a),0,1);return t*t*(3-2*t);};
   const center=mouthProfile.center;
   for(let i=0;i<position.count;i++){
     const x=position.getX(i),y=position.getY(i),z=position.getZ(i),offset=i*3;
-    const below=sides.has(i)?sides.get(i)<0:y<mouthProfile.y(x);
+    const lipHeight=mouthProfile.y(x),below=sides.has(i)?sides.get(i)<0:y<lipHeight;
     const sideWeight=1-smooth(.55,1,Math.abs(x-center)/mouthProfile.width);
     const weight=below?sideWeight*smooth(.025,.054,y)*smooth(.075,.103,z):0;
     // A small jaw hinge carries the lower lip and chin together; corners taper.
-    const angle=.068*weight,dy=y-.052,dz=z-.030;
+    const angle=.076*weight,dy=y-.052,dz=z-.030;
     opening[offset+1]=Math.cos(angle)*dy-Math.sin(angle)*dz-dy;
     opening[offset+2]=Math.sin(angle)*dy+Math.cos(angle)*dz-dz;
     const radius=((x-center)/.030)**2+((y-.076)/.026)**2;
     const mask=Math.pow(Math.max(0,1-radius),3)*smooth(.100,.114,z);
     rounding[offset]=-.099*(x-center)*mask;rounding[offset+2]=.00099*mask;
+    const lipBand=(1-smooth(.001,.009,Math.abs(y-lipHeight)))*sideWeight*smooth(.101,.112,z);
+    // Both copies of a seam vertex receive the same shape, so a closed
+    // jaw stays joined even when the corners widen or the lips press together.
+    spreading[offset]=.065*(x-center)*lipBand;
+    pressing[offset+1]=.22*(lipHeight-y)*lipBand;pressing[offset+2]=.00031*lipBand;
+    // The painted Y extends beyond the jaw opening into a faint crease.
+    // Keep the lift through that crease before blending back into the muzzle.
+    const lateral=Math.abs(x-center);
+    const cornerLine=lipHeight+.26*Math.max(0,lateral-.014);
+    const distanceToLine=Math.abs(y-cornerLine);
+    const cornerIn=smooth(.007,.022,lateral);
+    const corner=cornerIn*(1-smooth(.028,.039,lateral))*
+      (1-smooth(.002,.020,distanceToLine))*smooth(.092,.106,z);
+    const curl=smooth(.019,.034,lateral);
+    const tail=cornerIn*(1-smooth(.038,.053,lateral))*
+      (1-smooth(.002,.020+.014*curl,distanceToLine))*
+      smooth(.092-.007*curl,.106-.012*curl,z);
+    smileCorners[offset]=.0032*Math.sign(x-center)*corner;
+    smileCorners[offset+1]=(.0095+.0085*curl)*tail;
+    if(below&&!sides.has(i)){
+      const depth=lipHeight-y;
+      // The duplicated lip edge stays stationary in this shape. Only the
+      // narrow strip beneath it curls in, fading out before the mouth corners.
+      const lowerLip=smooth(.00025,.0022,depth)*(1-smooth(.0025,.0068,depth));
+      tucking[offset+2]=-.00135*lowerLip*sideWeight*smooth(.102,.114,z);
+    }
   }
   const originalNames={...mesh.morphTargetDictionary},originalWeights=[...(mesh.morphTargetInfluences||[])];
   const targets=geometry.morphAttributes.position;
-  const openIndex=targets.length,roundIndex=openIndex+1;
-  targets.push(new THREE.BufferAttribute(opening,3),new THREE.BufferAttribute(rounding,3));
+  const openIndex=targets.length,roundIndex=openIndex+1,spreadIndex=openIndex+2,pressIndex=openIndex+3;
+  const tuckIndex=pressIndex+1,smileIndex=tuckIndex+1;
+  for(const target of [opening,rounding,spreading,pressing,tucking,smileCorners])targets.push(new THREE.BufferAttribute(target,3));
   geometry.morphTargetsRelative=true;mesh.updateMorphTargets();
-  mesh.morphTargetDictionary={...originalNames,SpeechOpen:openIndex,SpeechRound:roundIndex};
+  mesh.morphTargetDictionary={...originalNames,SpeechOpen:openIndex,SpeechRound:roundIndex,SpeechSpread:spreadIndex,
+    SpeechPress:pressIndex,SpeechLowerTuck:tuckIndex,SmileCorners:smileIndex};
   originalWeights.forEach((value,index)=>{mesh.morphTargetInfluences[index]=value;});
-  const open={value:0,velocity:0},round={value:0,velocity:0},gape={value:0,velocity:0};
+  const open={value:0,velocity:0},round={value:0,velocity:0};
+  const spread={value:0,velocity:0},press={value:0,velocity:0},tuck={value:0,velocity:0};
   const oralDetail=seam.length>1?createOralDetail(mesh,seam):()=>{};
+  let audioLevel=null,energy=0,peak=.065,quiet=0,voiced=false,heardSpeech=false;
   let active=false,paused=false,time=0,started=0,boundary=-100,dipUntil=-100,speechText='',boundaryStress=0;
+  let tuckReady=false,tuckAt=-Infinity,nextTuck=-Infinity;
   function setSpeech(event={}){
-    if(event.type==='start'){active=true;paused=false;started=time;boundary=-100;dipUntil=-100;boundaryStress=0;speechText=String(event.text||'');}
-    else if(event.type==='stop'){active=false;paused=false;}
-    else if(event.type==='pause')paused=true;
+    if(event.type==='start'){
+      active=true;paused=false;started=time;boundary=-100;dipUntil=-100;boundaryStress=0;speechText=String(event.text||'');
+      audioLevel=typeof event.audioLevel==='function'?event.audioLevel:null;
+      voiced=false;energy=0;peak=.065;quiet=0;heardSpeech=false;tuckReady=false;tuckAt=-Infinity;
+    }
+    else if(event.type==='stop'||event.type==='interrupt'){
+      active=false;paused=false;audioLevel=null;voiced=false;heardSpeech=false;energy=0;tuckReady=false;tuckAt=-Infinity;
+    }
+    else if(event.type==='pause'){paused=true;voiced=false;energy=0;quiet=0;tuckReady=false;tuckAt=-Infinity;}
     else if(event.type==='resume'){active=true;paused=false;}
     else if(event.type==='boundary'&&active&&!paused){
       boundary=time;
@@ -158,24 +211,74 @@ function createSpeechMouth(mesh){
       else if(/[，,；;：:]$/.test(before))dipUntil=time+.065;
     }
   }
-  function update(dt,reducedMotion){
+  function move(state,target,dt,tau){
+    approach(state,target,dt,tau);
+    if(target===0&&state.value<.0003&&Math.abs(state.velocity)<.008){state.value=0;state.velocity=0;}
+  }
+  function update(dt,reducedMotion,xr,smile=0){
     time+=dt;
-    const t=Math.max(0,time-started),phase=Math.PI*2*(3.65*t+.045*Math.sin(1.8*t)+.025*Math.sin(.73*t));
-    const syllable=Math.pow(.5-.5*Math.cos(phase),1.3);
-    const variation=.82+.12*Math.sin(2.1*t)+.06*Math.sin(4.3*t+.7);
-    const onset=ease(t/.18),accent=Math.exp(-Math.max(0,time-boundary)*11);
-    const dip=time<dipUntil?.25:1,level=active&&!paused?onset*(reducedMotion?.35:1)*dip:0;
-    // Web Speech exposes boundaries, not measured pitch: occasional smooth
-    // phrase swells provide a restrained fallback even without boundary events.
-    const phraseSwell=Math.pow(.5+.5*Math.sin(1.35*t+.45*Math.sin(.51*t)),8);
-    const stress=Math.max(.82*phraseSwell,boundaryStress*accent);
-    approach(open,level*(.10+.52*syllable)*variation*(1+.10*accent),dt,active&&!paused?.045:.085);
-    approach(round,level*.20*(.5+.5*Math.sin(2.3*t+.5)),dt,.085);
-    approach(gape,level*ease((stress-.16)/.62)*(.30+.70*syllable),dt,active&&!paused?.06:.10);
-    const jawAmount=Math.min(.95,open.value+.32*gape.value);
-    mesh.morphTargetInfluences[openIndex]=jawAmount;
-    mesh.morphTargetInfluences[roundIndex]=round.value;
-    oralDetail(jawAmount);
+    let jaw=0,curl=0,width=0,seal=0,lowerTuck=0;
+    if(active&&!paused){
+      const level=audioLevel?.();
+      if(Number.isFinite(level)){
+        // RMS controls only the dynamics of a connected jaw movement. A small
+        // deadband and brief hold preserve light speech and avoid jittering shut.
+        const sample=THREE.MathUtils.clamp(level,0,1);
+        energy+=(sample-energy)*(-Math.expm1(-dt/(sample>energy?.028:.065)));
+        peak=Math.max(.058,energy,peak*Math.exp(-dt/1.8));
+        if(sample>=(voiced?.0045:.007)){
+          quiet=0;voiced=true;heardSpeech=true;
+        }else{
+          quiet+=dt;
+          if(quiet>.062)voiced=false;
+        }
+        if(voiced){
+          const strength=ease(Math.sqrt(THREE.MathUtils.clamp((energy-.004)/(peak-.004),0,1)));
+          jaw=.085+.765*strength;
+          const shape=(strength-.46)/.54;
+          curl=.14*ease(-shape/.8);
+          width=.17*ease(shape);
+          // Use an occasional release from a crest into a quieter, still
+          // audible sound. RMS alone does not identify a particular phoneme.
+          if(strength>.66&&sample>=energy)tuckReady=true;
+          if(tuckReady&&strength<.55&&sample<energy*.8){
+            tuckReady=false;
+            if(time>=nextTuck&&sample>=.0045){tuckAt=time;nextTuck=time+1.4;}
+          }
+          lowerTuck=.21*envelope(time-tuckAt,.058,.055,.126)*smooth(.12,.31,strength)*(1-smooth(.45,.67,open.value));
+        }else if(heardSpeech){
+          tuckReady=false;tuckAt=-Infinity;
+          seal=.32*envelope(quiet-.062,.055,.048,.12);
+        }
+      }else{
+        // System voices may expose timing boundaries but have no audio samples.
+        // Keep an approximate, restrained movement without claiming phonemes.
+        const t=Math.max(0,time-started),phase=Math.PI*2*(3.55*t+.043*Math.sin(1.8*t)+.024*Math.sin(.73*t));
+        const syllable=Math.pow(.5-.5*Math.cos(phase),1.3),accent=boundaryStress*Math.exp(-Math.max(0,time-boundary)*11);
+        const dip=time<dipUntil?.24:1,onset=ease(t/.18)*dip;
+        jaw=onset*(.10+.47*syllable+.11*accent)*(.88+.10*Math.sin(2.1*t));
+        curl=onset*.13*(.55+.45*Math.sin(2.3*t+.5));
+        width=onset*.06*syllable;
+      }
+    }
+    const scale=reducedMotion?.35:xr?.78:1;
+    const jawTarget=jaw*scale,closingTime=active&&!paused&&voiced?.108:.083;
+    const smileShape=smooth(.22,TEACHER_WARM_SMILE_PEAK,smile);
+    const lipScale=scale*(1-.58*smileShape);
+    move(open,jawTarget,dt,jawTarget>open.value?.056:closingTime);
+    move(round,curl*lipScale,dt,.095);
+    move(spread,width*lipScale,dt,.11);
+    move(tuck,lowerTuck*lipScale,dt,.09);
+    move(press,seal*lipScale,dt,.10);
+    const detailTotal=round.value+spread.value+press.value+tuck.value;
+    const blend=detailTotal>.45?.45/detailTotal:1;
+    mesh.morphTargetInfluences[openIndex]=open.value;
+    mesh.morphTargetInfluences[roundIndex]=round.value*blend;
+    mesh.morphTargetInfluences[spreadIndex]=spread.value*blend;
+    mesh.morphTargetInfluences[pressIndex]=press.value*blend;
+    mesh.morphTargetInfluences[tuckIndex]=tuck.value*blend;
+    mesh.morphTargetInfluences[smileIndex]=smileShape;
+    oralDetail(open.value);
   }
   return {setSpeech,update};
 }
@@ -266,57 +369,83 @@ function createTeacherBreathing(mesh){
   };
 }
 
-// Curved eyelids gradually cover the original, stationary eyes. Glasses and
-// eyeballs are never scaled or replaced. The small lids reuse the original fur map.
+// Follow the original eye surface with a curved, feathered eyelid. The frame,
+// iris and original catchlights are untouched.
 function createEyelid(rig,material,parent){
-  const layers=[],columns=28,rows=12,creasePoints=columns+1;
-  const creaseGeometry=new THREE.BufferGeometry();
-  creaseGeometry.setAttribute('position',new THREE.BufferAttribute(new Float32Array(creasePoints*3),3).setUsage(THREE.DynamicDrawUsage));
-  const crease=new THREE.Line(creaseGeometry,new THREE.LineBasicMaterial({color:0x755235,transparent:true,opacity:0,depthWrite:false}));
-  crease.frustumCulled=false;parent.add(crease);
+  const layers=[],columns=36,rows=12;
+  const outward=Math.sign(rig.center[0]);
+  const smooth=THREE.MathUtils.smoothstep;
+  const {lerp,clamp}=THREE.MathUtils;
+  const contour=Array.from({length:columns+1},(_,i)=>{
+    const x=i/columns*2-1,arc=Math.sqrt(Math.max(0,1-x*x));
+    const tilt=.075*x*outward;
+    return {x,arc,tilt,meet:tilt+arc*(.04+.06*x*outward),sideFade:smooth(1-Math.abs(x),0,.15)};
+  });
+  const lidMaterial=material.clone();
+  lidMaterial.vertexColors=true;lidMaterial.transparent=true;lidMaterial.depthWrite=false;
+  lidMaterial.side=THREE.DoubleSide;lidMaterial.forceSinglePass=true;
+
   function depth(x,y){
-    const g=rig.grid,u=THREE.MathUtils.clamp((x+1)*.5*(g-1),0,g-1),v=THREE.MathUtils.clamp((y+1)*.5*(g-1),0,g-1);
+    const g=rig.grid,u=clamp((x+1)*.5*(g-1),0,g-1),v=clamp((y+1)*.5*(g-1),0,g-1);
     const x0=Math.floor(u),y0=Math.floor(v),x1=Math.min(g-1,x0+1),y1=Math.min(g-1,y0+1);
-    const a=THREE.MathUtils.lerp(rig.depthGrid[y0*g+x0],rig.depthGrid[y0*g+x1],u-x0);
-    const b=THREE.MathUtils.lerp(rig.depthGrid[y1*g+x0],rig.depthGrid[y1*g+x1],u-x0);
-    return THREE.MathUtils.lerp(a,b,v-y0);
+    const a=lerp(rig.depthGrid[y0*g+x0],rig.depthGrid[y0*g+x1],u-x0);
+    const b=lerp(rig.depthGrid[y1*g+x0],rig.depthGrid[y1*g+x1],u-x0);
+    return lerp(a,b,v-y0);
   }
+
   for(const upper of [true,false]){
-    const geometry=new THREE.BufferGeometry(),positions=new Float32Array((columns+1)*(rows+1)*3),uvs=new Float32Array((columns+1)*(rows+1)*2),indices=[];
+    const count=(columns+1)*(rows+1);
+    const geometry=new THREE.BufferGeometry(),positions=new Float32Array(count*3);
+    const uvs=new Float32Array(count*2),colors=new Float32Array(count*4),indices=[];
     for(let j=0;j<=rows;j++)for(let i=0;i<=columns;i++){
-      const k=j*(columns+1)+i;
-      uvs[k*2]=rig.furUV[0]+(i/columns-.5)*.003;
-      uvs[k*2+1]=rig.furUV[1]+(j/rows-.5)*.003;
+      const k=j*(columns+1)+i,t=j/rows;
+      uvs[k*2]=rig.furUV[0]+contour[i].x*.0018;
+      uvs[k*2+1]=rig.furUV[1]+(t-.5)*.0017;
       if(i<columns&&j<rows){const b=k+columns+1;indices.push(k,b,k+1,k+1,b,b+1);}
     }
-    geometry.setAttribute('position',new THREE.BufferAttribute(positions,3).setUsage(THREE.DynamicDrawUsage));
-    geometry.setAttribute('uv',new THREE.BufferAttribute(uvs,2));geometry.setIndex(indices);
-    const lid=new THREE.Mesh(geometry,material);lid.visible=false;lid.frustumCulled=false;parent.add(lid);
-    layers.push({upper,lid,geometry,positions});
+    const xy=new THREE.BufferAttribute(positions,3).setUsage(THREE.DynamicDrawUsage);
+    const rgba=new THREE.BufferAttribute(colors,4).setUsage(THREE.DynamicDrawUsage);
+    geometry.setAttribute('position',xy);
+    geometry.setAttribute('uv',new THREE.BufferAttribute(uvs,2));
+    geometry.setAttribute('color',rgba);geometry.setIndex(indices);
+    const lid=new THREE.Mesh(geometry,lidMaterial);
+    lid.visible=false;lid.frustumCulled=false;parent.add(lid);
+    layers.push({upper,lid,xy,rgba,positions,colors});
   }
-  let previous=-1;
-  return amount=>{
-    if(Math.abs(amount-previous)<.00001)return;previous=amount;
-    for(const layer of layers){
-      layer.lid.visible=amount>.0001;
-      for(let j=0;j<=rows;j++)for(let i=0;i<=columns;i++){
-        const x=i/columns*2-1,edge=Math.sqrt(Math.max(0,1-x*x));
-        const outer=(layer.upper?1:-1)*edge,closed=.12*edge;
-        const seam=THREE.MathUtils.lerp(outer,closed,amount);
-        const y=THREE.MathUtils.lerp(outer,seam,j/rows),k=(j*(columns+1)+i)*3;
-        layer.positions[k]=rig.center[0]+x*rig.radius[0];
-        layer.positions[k+1]=rig.center[1]+y*rig.radius[1];
-        layer.positions[k+2]=depth(x,y);
+
+  let oldBlink=-1,oldSmile=-1;
+  return (blink,smile)=>{
+    if(Math.abs(blink-oldBlink)<.0003&&Math.abs(smile-oldSmile)<.0003)return;
+    oldBlink=blink;oldSmile=smile;
+    const overlap=smooth(blink,.85,1);
+    for(const {upper,lid,xy,rgba,positions,colors} of layers){
+      const close=upper?blink:Math.pow(blink,1.22);
+      const direction=upper?1:-1;
+      lid.visible=close>.002||smile>.008;
+      if(!lid.visible)continue;
+      for(let i=0;i<=columns;i++){
+        const {x,arc,tilt,meet,sideFade}=contour[i];
+        const root=tilt+direction*arc;
+        // A smile gathers the lower outer corner. The blink continues from
+        // that curve and still meets the opposing lid at full closure.
+        const squeeze=upper?.074:(.167+.066*x*outward);
+        const smilingEdge=root-direction*arc*squeeze*smile;
+        const edge=lerp(smilingEdge,meet,close)-direction*arc*.067*overlap;
+        const onset=smooth(Math.abs(edge-root),.005,.083);
+        for(let j=0;j<=rows;j++){
+          const t=j/rows,k=j*(columns+1)+i;
+          const y=lerp(root,edge,t),p=k*3,c=k*4;
+          positions[p]=rig.center[0]+x*rig.radius[0];
+          positions[p+1]=rig.center[1]+y*rig.radius[1];
+          positions[p+2]=depth(x,y)+.00013*arc;
+          const rim=smooth(t,.74,1);
+          const tint=1-.115*rim;
+          colors[c]=tint;colors[c+1]=tint;colors[c+2]=tint;
+          colors[c+3]=onset*sideFade*smooth(t,0,.26)*(1-rim*(.88-.55*overlap));
+        }
       }
-      layer.geometry.attributes.position.needsUpdate=true;
+      xy.needsUpdate=true;rgba.needsUpdate=true;
     }
-    crease.visible=amount>.01;crease.material.opacity=amount*amount*.58;
-    const line=creaseGeometry.attributes.position;
-    for(let i=0;i<=columns;i++){
-      const x=i/columns*2-1,edge=Math.sqrt(Math.max(0,1-x*x)),y=THREE.MathUtils.lerp(edge,.12*edge,amount);
-      line.setXYZ(i,rig.center[0]+x*rig.radius[0],rig.center[1]+y*rig.radius[1],depth(x,y)+.0001);
-    }
-    line.needsUpdate=true;
   };
 }
 
@@ -356,15 +485,33 @@ export function createCatTeacher(onState=()=>{}) {
   const materials=new Map(),morphs=[],eyelids=[];
   const smile={value:0,velocity:0},left={value:0,velocity:0},right={value:0,velocity:0};
   let model=null,body=null,head=null,bodyMeshes=[],faceMeshes=[],pending=null;
-  let clock=0,lastTap=-10,inClassroom=false;
+  let clock=0,inClassroom=false;
   let updateTail=()=>{},updateBreath=()=>{},updateAppearance=()=>{};
   let arm=null,speechMouth=null,speechEvent=null,headRig=null;
   const presence=createTeacherPresence();
+  const attentionPoint=new THREE.Vector3(),eyeCenter=new THREE.Vector3(0,1.8,0),lookDirection=new THREE.Vector3();
+  let hasAttention=false;
+  function lookAngles(target){
+    group.worldToLocal(lookDirection.copy(target)).sub(eyeCenter);
+    return {yaw:Math.atan2(lookDirection.x,lookDirection.z),
+      pitch:Math.atan2(-lookDirection.y,Math.hypot(lookDirection.x,lookDirection.z))};
+  }
+  function setAttention(target){
+    hasAttention=true;attentionPoint.copy(target);
+    presence.setAttention(lookAngles(target));
+  }
+  function indicate(target,duration){
+    if(!model||!inClassroom)return;
+    const angles=lookAngles(target);
+    presence.setFocus({...angles,duration});
+    arm?.indicate?.({...angles,duration});
+  }
   const meshList=node=>{const list=[];node.traverse(object=>{if(object.isMesh)list.push(object);});return list;};
   function react(kind='tap',direction=0){
-    if(!model){pending={kind,direction};return;}
-    if(kind==='tap'&&clock-lastTap<.5)return;
-    if(kind==='tap')lastTap=clock;
+    if(!model){
+      if(pending?.kind!=='tap')pending={kind,direction};
+      return;
+    }
     presence.react(kind);
   }
   async function load(){
@@ -411,7 +558,14 @@ export function createCatTeacher(onState=()=>{}) {
       const faceMaterial=Array.isArray(faceMeshes[0].material)?faceMeshes[0].material[0]:faceMeshes[0].material;
       for(const rig of head.userData.eyeRig)eyelids.push(createEyelid(rig,faceMaterial,headRig.attachments));
       attachTeacherAccessories({face:faceMeshes[0],body:bodyMeshes[0],headAttachments:headRig.attachments});
-      model=teacher;group.add(model);onState('teacher-ready');
+      model=teacher;group.add(model);
+      const [leftEye,rightEye]=head.userData.eyeRig;
+      const frontDepth=eye=>eye.depthGrid[Math.floor(eye.grid/2)*(eye.grid+1)];
+      eyeCenter.set((leftEye.center[0]+rightEye.center[0])*.5,
+        (leftEye.center[1]+rightEye.center[1])*.5,(frontDepth(leftEye)+frontDepth(rightEye))*.5);
+      group.worldToLocal(head.localToWorld(eyeCenter));
+      if(hasAttention)presence.setAttention(lookAngles(attentionPoint));
+      onState('teacher-ready');
       // Optional idle motion must never hold the whole classroom or model hostage.
       const tailTimer=setTimeout(()=>onState('teacher-tail-error'),30000);
       const tailReady=import('./cat-tail-rig.js?v=time-tail-19').then(({default:tailRig})=>{
@@ -425,7 +579,7 @@ export function createCatTeacher(onState=()=>{}) {
         updateBreath=createTeacherBreathing(bodyMeshes[0]);
         if(speechEvent&&!speechEvent.paused&&performance.now()-speechEvent.startedAt<260)arm.setSpeech(speechEvent);
       });
-      Promise.all([rigReady,import('./teacher-gaussians.js?v=teacher-face-53')]).then(async([,{attachTeacherGaussians}])=>{
+      Promise.all([rigReady,import('./teacher-gaussians.js?v=speech-rhythm-80')]).then(async([,{attachTeacherGaussians}])=>{
         const appearance=await attachTeacherGaussians({body:bodyMeshes[0],face:faceMeshes[0]});
         updateAppearance=appearance.update;
         onState('teacher-gaussian-ready');
@@ -433,7 +587,7 @@ export function createCatTeacher(onState=()=>{}) {
         console.warn('The animated teacher Gaussian layer is unavailable.',error);
         onState('teacher-gaussian-error');
         try{
-          const {attachFineFur}=await import('./cat-fur.js?v=teacher-face-53');
+          const {attachFineFur}=await import('./cat-fur.js?v=speech-rhythm-80');
           updateAppearance=await attachFineFur(bodyMeshes[0],faceMeshes[0]);
         }catch(furError){console.warn('Teacher fine fur is unavailable.',furError);}
       });
@@ -454,8 +608,8 @@ export function createCatTeacher(onState=()=>{}) {
   }
   function setSpeech(event){
     presence.setSpeech(event);
-    if(event.type==='start')speechEvent={type:'start',text:event.text,paused:false,startedAt:performance.now()};
-    else if(event.type==='stop')speechEvent=null;
+    if(event.type==='start')speechEvent={type:'start',text:event.text,audioLevel:event.audioLevel,paused:false,startedAt:performance.now()};
+    else if(event.type==='stop'||event.type==='interrupt')speechEvent=null;
     else if(event.type==='pause'&&speechEvent)speechEvent.paused=true;
     else if(event.type==='resume'){speechEvent=speechEvent||{type:'start'};speechEvent.paused=false;}
     speechMouth?.setSpeech(event);
@@ -468,12 +622,16 @@ export function createCatTeacher(onState=()=>{}) {
     updateBreath(clock,dt,{reducedMotion,xr});
     arm?.update(dt,{reducedMotion,xr});
     const pose=presence.update(dt,{reducedMotion,xr});
-    approach(smile,pose.smile,dt,.12);approach(left,pose.lid,dt,.035);approach(right,pose.lid,dt,.035);
+    approach(smile,pose.smile,dt,.12);
+    approach(left,pose.leftBlink,dt,.035);
+    approach(right,pose.rightBlink,dt,.035);
     for(const {mesh,index} of morphs)mesh.morphTargetInfluences[index]=smile.value;
     headRig.update(pose.pitch,pose.tilt,pose.yaw);
-    speechMouth?.update(dt,reducedMotion);
+    speechMouth?.update(dt,reducedMotion,xr,smile.value);
     updateAppearance();
-    eyelids[0](left.value);eyelids[1](right.value);
+    const expression=THREE.MathUtils.clamp(smile.value/TEACHER_WARM_SMILE_PEAK,0,1);
+    eyelids[0](left.value,expression);
+    eyelids[1](right.value,expression);
   }
   function hitTest(raycaster,precise=false){
     if(!model)return false;
@@ -482,5 +640,9 @@ export function createCatTeacher(onState=()=>{}) {
     if(!raycaster.ray.intersectBox(bounds,point))return false;
     return !precise||raycaster.intersectObjects([...bodyMeshes,...faceMeshes],false).length>0;
   }
-  return {group,load,react,update,hitTest,setClassroomMode,setSpeech,setLearningState:state=>presence.setState(state)};
+  return {group,load,react,update,hitTest,setClassroomMode,setSpeech,setAttention,indicate,
+    setLearningState(state){
+      presence.setState(state);
+      if(state==='listening'||state==='thinking')arm?.setSpeech({type:'interrupt'});
+    }};
 }

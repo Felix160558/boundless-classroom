@@ -2,7 +2,7 @@ import {respond} from './tutor.js';
 import {MOLECULE_CATALOG,englishShapeTerms} from './molecule-catalog.js?v=quiet-shape-31';
 import {resolveMoleculeIntent,suggestedMolecules} from './molecule-intent.js?v=quiet-shape-31';
 import {teacher} from './teacher-client.js?v=pico-prep-20261130';
-import {createTeacherVoice} from './teacher-voice.js?v=quiet-shape-31';
+import {createTeacherVoice} from './teacher-voice.js?v=speech-rhythm-80';
 import {renderTeacherReply,lessonNotes} from './teacher-content.js?v=graphic-board-75';
 import {createAttachments,appendAttachmentImages} from './attachments.js?v=quiet-input-33';
 import {avatarPreference} from './live/avatar-preference.js?v=frog-seat-61';
@@ -285,7 +285,7 @@ window.addEventListener('pageshow',syncTeacherLearningState);
 function setTeacherSpeech(type,detail={}){space?.setTeacherSpeech?.({type,...detail});}
 function cancelReadAloud(){
   // Invalidate first: Safari may deliver a cancelled utterance's end/error late.
-  readAloudGeneration++;readAloud=null;voiceProbe?.abort();voiceProbe=null;cloudVoice?.cancel();setTeacherSpeech('stop');
+  readAloudGeneration++;readAloud=null;voiceProbe?.abort();voiceProbe=null;cloudVoice?.cancel();setTeacherSpeech('stop',{completed:false});
   try{if('speechSynthesis'in window)speechSynthesis.cancel();}catch{}
 }
 function speakBrowser(text){
@@ -298,7 +298,7 @@ function speakBrowser(text){
     utterance.lang=/[\u4e00-\u9fff]/.test(text)?'zh-CN':'en-US';utterance.rate=.96;
     const current=()=>readAloud===take&&readAloudGeneration===generation;
     const allowed=()=>voice&&currentMode==='classroom'&&!document.hidden&&!dictation?.active;
-    const finish=()=>{if(!current())return;readAloud=null;setTeacherSpeech('stop');};
+    const finish=(completed=true)=>{if(!current())return;readAloud=null;setTeacherSpeech('stop',{completed});};
     utterance.onstart=()=>{
       if(!current())return;if(!allowed()){cancelReadAloud();return;}
       take.phase='speaking';setTeacherSpeech('start',{text:take.text});
@@ -315,9 +315,9 @@ function speakBrowser(text){
       if(!current())return;if(!allowed()){cancelReadAloud();return;}
       take.phase='speaking';setTeacherSpeech('resume');
     };
-    utterance.onend=finish;
+    utterance.onend=()=>finish();
     utterance.onerror=event=>{
-      if(!current())return;finish();
+      if(!current())return;finish(false);
       if(!['canceled','interrupted'].includes(event.error))toast('当前浏览器未能朗读，可以继续使用文字。');
     };
     speechSynthesis.speak(utterance);
@@ -334,7 +334,7 @@ function renderVoiceControl(){
 }
 cloudVoice=createTeacherVoice({synthesize:(text,options)=>teacher.speech(text,options),
   synthesizeStream:(text,options)=>teacher.speechStream(text,options),canStream:()=>teacher.voiceStreaming===true,isAllowed:voiceAllowed,
-  onSpeech:setTeacherSpeech,onState:(state,message)=>{
+  onSpeech:(type,detail)=>setTeacherSpeech(type,type==='start'?{...detail,audioLevel:cloudVoice.playbackEnvelope}:detail),onState:(state,message)=>{
     renderVoiceControl();if(message)toast(message);if(state==='error')updateConnection();
   }});
 renderVoiceControl();
@@ -471,7 +471,7 @@ function fallback(message){
 const sceneStartupTimer=setTimeout(()=>{
   if(!space)fallback('三维教室资源载入较慢，可刷新重试。仍可使用文字课堂和真人教室。');
 },45000);
-import('./space-scene.js?v=shared-ink-77a').then(async({createSpace})=>{
+import('./space-scene.js?v=smile-contour-82').then(async({createSpace})=>{
   clearTimeout(sceneStartupTimer);
   space=createSpace($('#universe'),(state,detail)=>{
     if(state==='ready'){
@@ -508,7 +508,7 @@ import('./space-scene.js?v=shared-ink-77a').then(async({createSpace})=>{
   }
   const audioTake=cloudVoice.snapshot();
   if(audioTake&&['speaking','paused'].includes(audioTake.phase)){
-    setTeacherSpeech('start',{text:audioTake.text});if(audioTake.phase==='paused')setTeacherSpeech('pause');
+    setTeacherSpeech('start',{text:audioTake.text,audioLevel:cloudVoice.playbackEnvelope});if(audioTake.phase==='paused')setTeacherSpeech('pause');
   }
   teacherLearningState=null; // Replay the current semantic state after a late scene load.
   updateMode();xrSupported=await space.immersiveSupported();
