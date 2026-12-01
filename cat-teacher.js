@@ -451,7 +451,11 @@ function createEyelid(rig,material,parent){
 
 async function readModel(url,onProgress){
   let cache=null;
-  try{if('caches'in globalThis)cache=await caches.open('boundless-teacher-model-v1');}catch{}
+  try{
+    const controller=navigator.serviceWorker?.controller;
+    const sharedCache=new URL('./resource-cache-worker.js',import.meta.url).href;
+    if('caches'in globalThis&&controller?.scriptURL!==sharedCache)cache=await caches.open('boundless-teacher-model-v1');
+  }catch{}
   if(cache){
     try{const saved=await cache.match(url);if(saved)return {bytes:await saved.arrayBuffer(),cache,stored:null};}catch{}
   }

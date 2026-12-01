@@ -7,6 +7,8 @@
   <title>The Common Room · Boundless Classroom</title>
   <link rel="stylesheet" href="./live.css?v=frog-peer-74">
   <link rel="stylesheet" href="./room-pointer.css?v=medieval-lounge-40">
+  <link rel="stylesheet" href="../entry-cache.css?v=resource-cache-83">
+  <noscript><style>.entry-cache{display:none}</style></noscript>
 </head>
 <body data-station="lounge" data-room-service="https://boundless-shared-classroom.1339089613.workers.dev">
   <div id="room-sky" aria-hidden="true"></div>
@@ -199,6 +201,13 @@
     </form>
   </dialog>
 
-  <script type="module" src="./live.js?v=shared-ink-77"></script>
+  <div class="entry-cache" id="entry-cache">
+    <div class="entry-cache-caption">
+      <span id="entry-cache-status" role="status">Preparing classroom resources</span>
+      <span id="entry-cache-percent" aria-hidden="true"></span>
+    </div>
+    <progress id="entry-cache-progress" aria-labelledby="entry-cache-status" max="100"></progress>
+  </div>
+  <script type="module" src="../entry-cache.js?v=resource-cache-83" data-app="./live.js?v=shared-ink-77"></script>
 </body>
 </html>
