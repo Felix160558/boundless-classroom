@@ -81,6 +81,27 @@ a { color: inherit; text-decoration: none; }
 .lounge.is-looking { cursor: grabbing; }
 body[data-reading-book] .arrival { visibility: hidden; }
 body[data-reading-book] .lounge::before { opacity: 0; }
+body[data-reading-book] .portrait-gallery { visibility: hidden; }
+#book-page { position: fixed; inset: 0; z-index: 4; pointer-events: none; }
+#book-page button {
+  position: absolute; padding: 0; pointer-events: auto; color: transparent;
+  border-radius: 2px; touch-action: manipulation;
+}
+#book-page button:hover { background: #7e5b2e0c; }
+#book-page button:focus-visible { outline: 2px solid #684d2d; outline-offset: 1px; }
+#fortune-key { position: fixed; z-index: 4; pointer-events: none; }
+#fortune-key:not(:focus-visible) { width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+#fortune-key:focus-visible {
+  right: 1.25rem; bottom: 1.25rem; color: #f0e7d4; background: #172731;
+  padding: .6rem .9rem; border-radius: 3px;
+}
+body:not([data-station-rendered="true"]) #book-page {
+  inset: 50% auto auto 50%; translate: -50% -50%; display: grid; gap: .5rem;
+  width: min(19rem, 86vw); padding: 1.4rem; background: #e9dfc7; border-radius: 4px;
+}
+body:not([data-station-rendered="true"]) #book-page button {
+  position: static; color: #493a2e; padding: .65rem; text-align: left; font-family: Georgia, serif;
+}
 .lounge::before {
   content: ""; position: absolute; inset: 45% 0 0; pointer-events: none;
   background: linear-gradient(0deg, #100d0bf0, #100d0b69 43%, transparent 91%);

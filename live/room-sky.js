@@ -1,14 +1,17 @@
 import * as THREE from '../three.module.min.js';
 import {createSpaceSky} from '../space-sky.js?v=medieval-lounge-40';
 import {BOARD_DEPTH, createStationCabin} from './station-cabin.js?v=trio-classroom-50';
-import {createCastleLounge} from './castle-lounge.js?v=hearth-window-89';
+import {createCastleLounge} from './castle-lounge.js?v=fortune-leaf-95';
+import {createLoungeBookFlight} from './lounge-book-flight.js?v=fortune-leaf-95';
+import {createLoungeStarTouch} from './lounge-star-touch.js?v=summoned-book-91';
+import {createFortuneReading} from './fortune-reading.js?v=fortune-flight-96';
 import {createLoungeMirror} from './lounge-mirror.js?v=lounge-craft-88';
 import {createLoungeMirrorAvatar} from './lounge-mirror-avatar.js?v=lounge-craft-88';
 
 import {createPreviewMolecules} from './preview-molecules.js?v=shared-ink-77';
 import {createPointerBoardInk,createXRBoardInk} from './xr-board-ink.js?v=shared-ink-77';
 import {createXRRoomMovement} from './xr-room-movement.js?v=xr-ink-76';
-import {createLoungeXRInteraction} from './xr-lounge-props.js?v=jade-lounge-88';
+import {createLoungeXRInteraction} from './xr-lounge-props.js?v=fortune-flight-96';
 import {createSharedSeating, seatPose, seatedView, SHARED_BOARD, SHARED_FLOOR, FURNITURE_INSET,
   SEATED_STUDENT_HEIGHT} from './shared-seating.js?v=frog-hair-73';
 import {createLocalStudentBody} from './student-vr-body.js?v=xr-ink-76';
@@ -34,18 +37,49 @@ const vrButton = get('station-vr');
 const status = get('station-vr-status');
 const centerButton = get('center-station');
 const mirrorButton = get('look-in-mirror');
-const profileDialog = get('teacher-dialog');
 const gallery = get('portrait-gallery');
 const profileButtons = [...gallery.querySelectorAll('[data-teacher]')];
+const bookPage=get('book-page');
+const bookButtons=[...bookPage.querySelectorAll('[data-page]')];
+const fortuneKey=get('fortune-key');
+const entryActions={create:'create-room',reserve:'open-appointment',join:'choose-live'};
+let bookReader=null,bookOpener=null,flatPage=1;
 
-function openProfile(id) {
-  const index = ['teacher-1','teacher-2','teacher-3'].indexOf(id);
-  if (index<0 || document.body.dataset.station!=='lounge') return;
-  get('teacher-image').style.backgroundPosition = `${index*50}% center`;
-  profileDialog.showModal();
+// Keep the same first page usable if WebGL is unavailable or still starting.
+function closeFlatPage(restoreFocus) {
+  bookPage.hidden=true;
+  document.body.removeAttribute('data-reading-book');
+  if(restoreFocus)bookOpener?.focus({preventScroll:true});
 }
-profileButtons.forEach(button=>button.addEventListener('click',()=>openProfile(button.dataset.teacher)));
-get('close-teacher').addEventListener('click',()=>profileDialog.close());
+function showFlatPage(number){
+  flatPage=number;
+  bookPage.setAttribute('aria-label',`Classroom book, page ${number} of 3`);
+  for(const button of bookButtons){
+    const id=button.dataset.page;
+    button.hidden=id==='previous'?number===1:id==='next'?number===3:id!=='return'&&number!==1;
+  }
+  bookPage.hidden=false;
+  bookPage.querySelector('button:not([hidden])').focus({preventScroll:true});
+}
+for(const button of profileButtons)button.addEventListener('click',event=>{
+  if(document.body.dataset.station!=='lounge'||document.querySelector('dialog[open]'))return;
+  bookOpener=button;
+  if(bookReader){bookReader.portrait(button.dataset.teacher,event);return;}
+  document.body.setAttribute('data-reading-book','');
+  showFlatPage(1);
+});
+for(const button of bookButtons)button.addEventListener('click',event=>{
+  const action=button.dataset.page;
+  if(bookReader){bookReader.choose(action,event);return;}
+  if(action==='next'||action==='previous'){
+    showFlatPage(Math.min(3,Math.max(1,flatPage+(action==='next'?1:-1))));return;
+  }
+  closeFlatPage(action==='return');
+  if(entryActions[action])get(entryActions[action]).click();
+});
+document.addEventListener('keydown',event=>{
+  if(!bookReader&&!bookPage.hidden&&event.key==='Escape')closeFlatPage(true);
+});
 if (container) requestAnimationFrame(startStation);
 
 function startStation() {
@@ -92,7 +126,13 @@ function startStation() {
     workspace.dispatchEvent(new CustomEvent('room-chemistry-pose',{detail:{key,rotation,final}}));
   }});
   const lounge=createCastleLounge(scene);
-  const loungeXR=createLoungeXRInteraction(rig,lounge,()=>renderer.xr.getReferenceSpace());
+  const flight=createLoungeBookFlight(THREE,lounge.tableProps);
+  const star=createLoungeStarTouch(THREE,scene);
+  const fortune=createFortuneReading(THREE,lounge.tableProps,()=>{needsFrame=true;});
+  const loungeXR=createLoungeXRInteraction(rig,lounge,()=>renderer.xr.getReferenceSpace(),{
+    get active(){return flight.active;}, get readable(){return flight.readable;},
+    summon:summonBook,action:usePage,fortune,
+  });
   const reduce=matchMedia('(prefers-reduced-motion: reduce)');
   const raycaster=new THREE.Raycaster();
   const screen=new THREE.Vector2();
@@ -108,7 +148,16 @@ function startStation() {
   let preview=false, xrSession=null, xrSupported=false, opening=false, ownFullscreen=false;
   let yaw=0,pitch=0,drag=null,lastFrame=null,needsFrame=true,layoutRequest=null,xrAlign=false;
   let loungeView=null;
-  const bookCenter=new THREE.Vector3();
+  const bookInput={viewerPosition:new THREE.Vector3(),viewerQuaternion:new THREE.Quaternion(),
+    handPosition:null,handQuaternion:null,aspect:1,fov:55,reducedMotion:false,immersive:false,appearance:'simple'};
+  const handPosition=new THREE.Vector3(),handQuaternion=new THREE.Quaternion();
+  const pageCorner=new THREE.Vector3();
+  const starPoint=new THREE.Vector3();
+  const pageCoordinates=[[0,0],[1,0],[0,1],[1,1]];
+  const pageTransform=new THREE.Matrix4(),lastPageTransform=new THREE.Matrix4();
+  let lastPageNumber=0,lastPageWidth=0,lastPageHeight=0;
+  let bookActionPending=false,focusPage=null,restoreBookFocus=false,bookVisit=0;
+  let previewFortunePage=false;
   let xrEyeAnchor=null, xrReferenceSpace=null, xrWalking=false;
   let lastHead=null,lastHeadAt=-Infinity;
   const xrUp=new THREE.Vector3(0,1,0);
@@ -201,6 +250,7 @@ function startStation() {
 
   function resetXRSeat() {
     xrAlign=true;xrWalking=false;
+    resetBook();
     movement.reset();loungeXR.reset();xrInk.cancel();
     syncLocalBody();localBody.resetInput();
   }
@@ -311,10 +361,6 @@ function startStation() {
         lounge.group.localToWorld(camera.position.set(-2.60,-.36,-2.12));
       } else if (loungeView==='hearth-window'&&!inClassroom()) {
         lounge.group.localToWorld(camera.position.set(-3.24,-.24,camera.aspect<.85?-.18:-2.25));
-      } else if (loungeView==='book'&&!inClassroom()) {
-        lounge.tableProps.book.getWorldPosition(bookCenter);
-        const distance=Math.max(1,.69/camera.aspect);
-        camera.position.set(bookCenter.x-.04,bookCenter.y+.63*distance,bookCenter.z+.54*distance);
       }
       if (inClassroom() && roomSeat==='student-2' && avatarPreference.current==='frog-girl') {
         // The side chair is next to the desk. A small lean into the aisle
@@ -333,19 +379,18 @@ function startStation() {
   }
   function setLoungeView(next){
     loungeView=next;
-    document.body.toggleAttribute('data-reading-book',next==='book');
     if(next==='mirror'){yaw=-Math.PI/2;pitch=-.22;}
-    else if(next==='book'){yaw=0;pitch=-.84;}
     else if(next==='fireside'){yaw=.21;pitch=-.12;}
     else if(next==='hearth-window'){yaw=.20;pitch=.19;}
     else {yaw=0;pitch=0;}
     pose();
   }
-  function centerView(){setLoungeView(null);}
+  function centerView(){resetBook();setLoungeView(null);}
   centerButton.addEventListener('click',centerView);
   mirrorButton.addEventListener('click',()=>{
     if(inClassroom()||xrSession)return;
     mirrorButton.closest('details').open=false;
+    resetBook();
     setLoungeView('mirror');
     centerButton.focus({preventScroll:true});
   });
@@ -362,7 +407,7 @@ function startStation() {
     else delete document.body.dataset.stationPreview;
     vrButton.setAttribute('aria-pressed',String(value));
     vrButton.textContent=value?(inClassroom()?'Back to Classroom':'Back to Lounge'):'Enter VR';
-    loungeView=null;document.body.removeAttribute('data-reading-book');
+    loungeView=null;resetBook();
     yaw=0;pitch=0;drag=null;
     for (const surface of [container,workspace,lobby]) surface.classList.remove('is-looking');
     describePreview();
@@ -418,7 +463,13 @@ function startStation() {
       if (requestedRoom!==document.body.dataset.station) {await session.end();return;}
       xrSession=session;
       resetXRSeat();
+      const onXRVisibility=()=>{
+        if(session.visibilityState!=='visible')hideFortune();
+        needsFrame=true;
+      };
+      session.addEventListener('visibilitychange',onXRVisibility);
       session.addEventListener('end',()=>{
+        session.removeEventListener('visibilitychange',onXRVisibility);
         if (xrSession!==session) return;
         xrSession=null;chemistry.attachXR(null);exitPreview();scheduleLayout();
       },{once:true});
@@ -450,16 +501,131 @@ function startStation() {
     pitch=THREE.MathUtils.clamp(pitch+dy,-1.28,1.28);
     pose();
   }
+  function resetBook(){
+    bookVisit++;
+    previewFortunePage=false;
+    hideFortune();
+    flight.reset();
+    star.reset();
+    bookPage.hidden=true;
+    document.body.removeAttribute('data-reading-book');
+    focusPage=null;restoreBookFocus=false;
+    needsFrame=true;
+  }
+  function summonBook(fromKeyboard=false,point=null){
+    if(inClassroom()||bookActionPending||document.querySelector('dialog[open]'))return;
+    focusPage=fromKeyboard===true?'create':null;
+    restoreBookFocus=false;
+    if(point)star.play(point,{reducedMotion:reduce.matches});
+    document.body.setAttribute('data-reading-book','');
+    flight.summon();
+    needsFrame=true;
+  }
+  function returnBook(){
+    previewFortunePage=false;
+    hideFortune();
+    restoreBookFocus=bookPage.contains(document.activeElement)||Boolean(focusPage);
+    focusPage=null;bookPage.hidden=true;
+    flight.dismiss();needsFrame=true;
+  }
+  async function usePage(action,point=null){
+    const props=lounge.tableProps;
+    if(!action||!flight.readable||props.pageBusy||bookActionPending||inClassroom())return;
+    if(!props.pageActionPoint(action,starPoint))return;
+    star.play(point||starPoint,{page:true,reducedMotion:reduce.matches});
+    if(action==='return'){returnBook();return;}
+    if(action==='next'||action==='previous'){
+      if(bookPage.contains(document.activeElement))focusPage=action;
+      bookPage.hidden=true;
+      if(props.turnPage(action==='next'?1:-1))hideFortune();
+      needsFrame=true;
+      return;
+    }
+    const entry=get(entryActions[action]);
+    if(!entry||entry.disabled)return;
+    bookActionPending=true;
+    const visit=bookVisit;
+    try{
+      if(!reduce.matches)await new Promise(resolve=>setTimeout(resolve,165));
+      if(visit!==bookVisit||!flight.readable||inClassroom())return;
+      // Existing room forms use native date, time and text inputs. Bring those
+      // to the browser surface before opening them on immersive-only headsets.
+      if(xrSession)await xrSession.end();
+      else if(preview)exitPreview();
+      resetBook();
+      if(!inClassroom()&&!entry.disabled){
+        entry.focus({preventScroll:true});
+        entry.click();
+      }
+    }catch{
+      status.textContent='Return to the lounge to continue with this page.';
+    }finally{bookActionPending=false;}
+  }
+  function updateBookPage(){
+    if(!flight.active){
+      document.body.removeAttribute('data-reading-book');
+      bookPage.hidden=true;
+      if(restoreBookFocus)bookOpener?.focus({preventScroll:true});
+      restoreBookFocus=false;
+      return;
+    }
+    const props=lounge.tableProps;
+    if(!flight.readable||props.pageBusy||xrSession){bookPage.hidden=true;return;}
+    const width=container.clientWidth,height=container.clientHeight;
+    props.book.updateWorldMatrix(true,false);
+    pageTransform.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse).multiply(props.book.matrixWorld);
+    if(!bookPage.hidden&&!focusPage&&props.currentPage===lastPageNumber&&width===lastPageWidth&&
+        height===lastPageHeight&&pageTransform.equals(lastPageTransform))return;
+    lastPageTransform.copy(pageTransform);
+    lastPageNumber=props.currentPage;lastPageWidth=width;lastPageHeight=height;
+    for(const button of bookButtons){
+      const available=Boolean(props.pageActionPoint(button.dataset.page,pageCorner));
+      if(button.hidden!==!available)button.hidden=!available;
+      if(!available)continue;
+      let left=Infinity,right=-Infinity,top=Infinity,bottom=-Infinity;
+      for(const [u,v] of pageCoordinates){
+        lounge.tableProps.pageActionPoint(button.dataset.page,pageCorner,u,v).project(camera);
+        const x=Math.round((1+pageCorner.x)*width*.5),y=Math.round((1-pageCorner.y)*height*.5);
+        left=Math.min(left,x);right=Math.max(right,x);top=Math.min(top,y);bottom=Math.max(bottom,y);
+      }
+      const rect=`${left},${top},${right},${bottom}`;
+      if(button.dataset.rect!==rect){
+        Object.assign(button.style,{left:left+'px',top:top+'px',width:(right-left)+'px',height:(bottom-top)+'px'});
+        button.dataset.rect=rect;
+      }
+    }
+    const label=`Classroom book, page ${props.currentPage} of 3`;
+    if(bookPage.getAttribute('aria-label')!==label)bookPage.setAttribute('aria-label',label);
+    bookPage.hidden=false;
+    if(focusPage){
+      const target=bookButtons.find(b=>b.dataset.page===focusPage&&!b.hidden)||bookButtons.find(b=>!b.hidden);
+      target?.focus({preventScroll:true});focusPage=null;
+    }
+  }
+  function hideFortune(){
+    fortuneKey.hidden=true;
+    if(fortune.visible)fortune.setVisible(false);
+    if(drag?.fortune)drag=null;
+  }
+  fortuneKey.addEventListener('click',()=>fortune.keyboard());
   function tapBook(event){
     const ray=rayAt(event),book=lounge.tableProps.book;
-    if(!ray.intersectObject(book,true).length)return;
-    // Chairs and the table can occlude a book when seen from across the room.
-    let hit=ray.intersectObject(lounge.group,true)[0]?.object;
-    while(hit&&hit!==book)hit=hit.parent;
-    if(hit!==book)return;
-    lounge.tableProps.toggleBook();
-    if(loungeView!=='book')setLoungeView('book');
-    needsFrame=true;
+    if(flight.active){
+      if(flight.readable){
+        const action=lounge.tableProps.pageAction(ray,starPoint);
+        if(action)void usePage(action,starPoint.clone());
+      }
+      return;
+    }
+    if(!ray.intersectObject(book,true).length&&!lounge.portraits.some(p=>ray.intersectObject(p.mesh).length))return;
+    // Respect foreground furniture when selecting the book from across the room.
+    const hit=ray.intersectObject(lounge.group,true).find(({object})=>{
+      for(let node=object;node;node=node.parent)if(!node.visible)return false;
+      return true;
+    });
+    for(let node=hit?.object;node;node=node.parent){
+      if(node===book||node.userData.teacherId){bookOpener=null;summonBook(false,hit.point);return;}
+    }
   }
   function bindLook(surface,immersiveOnly) {
     const target=immersiveOnly?surface:document;
@@ -467,6 +633,14 @@ function startStation() {
       if (!surface.contains(event.target)||event.defaultPrevented||xrSession||drag||event.button!==0||preview!==immersiveOnly) return;
       if (event.target.closest('button,a,input,select,summary,dialog')) return;
       if ((surface===workspace&&!inClassroom())||(surface===lobby&&inClassroom())) return;
+      if(fortune.visible){
+        const ray=rayAt(event),hit=fortune.look(ray);
+        if(hit&&fortune.press(event.pointerId,hit,ray)){
+          drag={id:event.pointerId,fortune:true};
+          surface.setPointerCapture(event.pointerId);
+          event.preventDefault();return;
+        }
+      }
       if (immersiveOnly&&pointerInk.begin(event)) return;
       const model=immersiveOnly&&inClassroom()&&canRotate()?chemistry.hitTest(rayAt(event)):null;
       drag={id:event.pointerId,x:event.clientX,y:event.clientY,
@@ -475,6 +649,9 @@ function startStation() {
       surface.classList.add('is-looking');
     });
     surface.addEventListener('pointermove',event=>{
+      if(drag?.fortune&&drag.id===event.pointerId){
+        fortune.move(event.pointerId,rayAt(event));return;
+      }
       if (immersiveOnly&&pointerInk.move(event)) return;
       if (drag?.id!==event.pointerId) return;
       if(drag.canTapBook){
@@ -482,12 +659,17 @@ function startStation() {
         drag.canTapBook=false;
       }
       if (drag.model) chemistry.rotate(drag.model,(event.clientX-drag.x)*.018,(event.clientY-drag.y)*.018);
-      else look((event.clientX-drag.x)*.0043,(event.clientY-drag.y)*.0043);
+      else if(!flight.active)look((event.clientX-drag.x)*.0043,(event.clientY-drag.y)*.0043);
       needsFrame=true;
       drag.x=event.clientX;drag.y=event.clientY;
     });
     for (const type of ['pointerup','pointercancel','lostpointercapture']) {
       surface.addEventListener(type,event=>{
+        if(drag?.fortune&&drag.id===event.pointerId){
+          if(type==='pointerup')fortune.move(event.pointerId,rayAt(event));
+          fortune.release(event.pointerId,type!=='pointerup');
+          drag=null;return;
+        }
         if (immersiveOnly&&pointerInk.finish(event)) return;
         if (drag?.id!==event.pointerId) return;
         if(type==='pointerup'&&drag.canTapBook&&!inClassroom()&&!xrSession&&
@@ -502,6 +684,13 @@ function startStation() {
   bindLook(container,true);
   document.addEventListener('keydown',event=>{
     if (xrSession||event.defaultPrevented||document.querySelector('dialog[open]')) return;
+    if(flight.active){
+      if(event.key==='Escape'&&!bookActionPending){event.preventDefault();returnBook();}
+      if(event.key==='ArrowLeft'||event.key==='ArrowRight'){
+        event.preventDefault();void usePage(event.key==='ArrowRight'?'next':'previous');
+      }
+      return;
+    }
     if (event.key==='Escape'&&loungeView) {centerView();return;}
     if (event.key==='Escape'&&preview) {exitPreview();return;}
     if (event.target.closest?.('input,select,textarea,[contenteditable]')) return;
@@ -514,7 +703,11 @@ function startStation() {
     if (ownFullscreen&&!document.fullscreenElement) exitPreview();
     scheduleLayout();
   });
-  document.addEventListener('visibilitychange',()=>{lastFrame=null;needsFrame=true;});
+  document.addEventListener('visibilitychange',()=>{
+    if(document.hidden&&!xrSession)hideFortune();
+    lastFrame=null;needsFrame=true;
+  });
+  window.addEventListener('pagehide',hideFortune);
   reduce.addEventListener('change',()=>{needsFrame=true;});
   workspace.addEventListener('room-molecule-change',event=>{
     cabin.setModel(event.detail);needsFrame=true;
@@ -554,6 +747,21 @@ function startStation() {
   layout();prepareAvatar();
   const arrivalView=location.hash.slice(1);
   if(!inClassroom()&&['fireside','hearth-window'].includes(arrivalView))setLoungeView(arrivalView);
+  const pendingBook=!bookPage.hidden;
+  bookReader={portrait(id,event){
+    const mesh=lounge.portraits.find(p=>p.id===id)?.mesh;
+    const point=mesh&&(event.detail?rayAt(event).intersectObject(mesh)[0]?.point:null);
+    summonBook(event.detail===0,point||mesh?.getWorldPosition(starPoint));
+  },choose(action,event){
+    if(event.detail){
+      if(lounge.tableProps.pageAction(rayAt(event),starPoint)!==action)return;
+      void usePage(action,starPoint.clone());
+    }else void usePage(action);
+  }};
+  if(pendingBook){bookPage.hidden=true;summonBook(true);}
+  if(arrivalView==='fortune'&&!inClassroom()){
+    summonBook();previewFortunePage=true;
+  }
   stationView.boardPoint=(event,clamp=false)=>cabin.boardPoint(rayAt(event).ray,clamp);
   stationView.hitModel=event=>cabin.hitModel(rayAt(event));
   stationView.boardChemHit=event=>chemistry.hitTest(rayAt(event));
@@ -588,7 +796,8 @@ function startStation() {
     }
     const since=lastFrame===null?34:time-lastFrame;
     if (!immersive&&!needsFrame&&since<32) return;
-    if (!immersive&&reduce.matches&&!preview&&!inClassroom()&&!needsFrame) return;
+    if (!immersive&&reduce.matches&&!preview&&!inClassroom()&&!needsFrame&&!star.active&&!fortune.visible&&
+        (!flight.active||flight.readable)) return;
     lastFrame=time;needsFrame=false;
     const elapsed=Math.max(0,Math.min(since/1000,.05));
     sky.update(reduce.matches?0:elapsed);
@@ -635,6 +844,7 @@ function startStation() {
       chemistry.update(time/1000,elapsed);
     } else {
       lounge.update(time,elapsed,reduce.matches);
+      star.update(elapsed);
       if (refSpace&&!xrAlign) loungeXR.update(xrFrame,refSpace,elapsed);
       const viewer=refSpace&&xrFrame.getViewerPose(refSpace);
       if(viewer){
@@ -645,6 +855,33 @@ function startStation() {
       }else{
         camera.getWorldPosition(mirrorViewer);
         camera.getWorldDirection(mirrorDirection);
+      }
+      if(flight.active){
+        bookInput.viewerPosition.copy(mirrorViewer);
+        if(viewer)bookInput.viewerQuaternion.copy(rig.quaternion).multiply(headQuaternion);
+        else camera.getWorldQuaternion(bookInput.viewerQuaternion);
+        const hand=viewer&&loungeXR.getBookHand(handPosition,handQuaternion);
+        bookInput.handPosition=hand?handPosition:null;
+        bookInput.handQuaternion=hand?handQuaternion:null;
+        bookInput.fov=camera.fov;bookInput.aspect=camera.aspect;
+        bookInput.reducedMotion=reduce.matches;bookInput.immersive=immersive;
+        bookInput.appearance=avatarPreference.current;
+        bookInput.filmOnPage=fortune.visible&&(fortune.phase==='playing'||fortune.phase==='loading');
+        flight.update(elapsed,bookInput);
+        if(previewFortunePage&&flight.readable){
+          previewFortunePage=false;lounge.tableProps.turnPage(1);
+        }
+        const visibleToReader=!xrSession?.visibilityState||xrSession.visibilityState==='visible';
+        fortune.setVisible(visibleToReader&&flight.readable&&lounge.tableProps.currentPage===2);
+        if(fortune.visible){
+          fortune.update(elapsed,bookInput);
+          const label=fortune.keyLabel();
+          fortuneKey.hidden=Boolean(xrSession)||(!label&&document.activeElement!==fortuneKey);
+          const disabled=label&&fortune.canActivate?'false':'true';
+          if(fortuneKey.getAttribute('aria-disabled')!==disabled)fortuneKey.setAttribute('aria-disabled',disabled);
+          if(label&&fortuneKey.textContent!==label)fortuneKey.textContent=label;
+        }
+        updateBookPage();
       }
       lounge.group.worldToLocal(mirrorViewer);
       const lookYaw=Math.atan2(-mirrorDirection.x,-mirrorDirection.z);

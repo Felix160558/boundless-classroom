@@ -29,8 +29,63 @@ export function createLoungeTableProps(THREE, table, surfaceY) {
     }
   }
 
-  // A small herbarium, drawn in ink on the open spread. The pages have their own face
-  // textures so the lettering remains upright on both sides of the moving hinge.
+  // Positions in printer's coordinates on the first recto. The same lines of
+  // type are targets on the physical paper, including when the book is tilted.
+  const pageWidth=640,pageHeight=832,leafWidth=.260,leafDepth=.338,leafTop=.0212;
+  const paperDip=x=>.0046*Math.exp(-x/.024)+.00165*(x/leafWidth)**2;
+  const entries=[
+    {id:'create',label:'Create Room',left:51,right:589,top:245,bottom:365},
+    {id:'reserve',label:'Reserve a Time',left:51,right:589,top:365,bottom:485},
+    {id:'join',label:'Join by Code',left:51,right:589,top:485,bottom:605},
+  ];
+  const previous={id:'previous',left:46,right:166,top:675,bottom:777};
+  const back={id:'return',label:'Return Book',left:177,right:463,top:675,bottom:777};
+  const next={id:'next',left:474,right:594,top:675,bottom:777};
+  const pageRows=[[...entries,back,next],[previous,back,next],[previous,back]];
+  // A shallow four-facet foil stamp. The relief map uses this same die.
+  function star(ctx,relief=false) {
+    const shades=relief?['#bbbbbb','#a3a3a3','#969696','#848484']:['#b19865','#dec698','#b9a477','#90794e'];
+    const x=66,y=78;
+    for(let i=0;i<8;i++) {
+      const a=-Math.PI/2+i*Math.PI/4,b=a+Math.PI/4;
+      const r=i%2?3.8:15,s=i%2?15:3.8;
+      ctx.fillStyle=shades[Math.floor(i/2)];
+      ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(x+Math.cos(a)*r,y+Math.sin(a)*r);
+      ctx.lineTo(x+Math.cos(b)*s,y+Math.sin(b)*s);ctx.closePath();ctx.fill();
+    }
+  }
+  function arrow(ctx,start,end,y) {
+    const side=Math.sign(end-start);
+    ctx.beginPath();ctx.moveTo(start,y);ctx.lineTo(end,y);ctx.moveTo(end-side*9,y-8);
+    ctx.lineTo(end,y);ctx.lineTo(end-side*9,y+8);ctx.stroke();
+  }
+  function printPage(ctx,page) {
+    const dark=page===2;
+    if(page===1){
+      star(ctx);
+      ctx.fillStyle='#30362e';ctx.font='60px Baskerville, Georgia, serif';
+      ctx.fillText('The Common Room',51,170,538);
+    }
+    ctx.textBaseline='middle';
+    for(const row of pageRows[page-1]) {
+      const mid=(row.top+row.bottom)/2;
+      ctx.lineCap='round';
+      if(row===back){
+        ctx.textAlign='center';ctx.fillStyle=dark?'#c4bda9':'#615744';ctx.font='italic 34px Georgia, serif';
+        ctx.fillText(row.label,(row.left+row.right)/2,mid);ctx.textAlign='left';
+      }else if(row===previous||row===next){
+        const cx=(row.left+row.right)/2,d=row===previous?-18:18;
+        ctx.strokeStyle=dark?'#d1b98c':'#756748';ctx.lineWidth=3.1;arrow(ctx,cx-d,cx+d,mid);
+      }else{
+        ctx.strokeStyle='#b8aa8d';ctx.lineWidth=1.5;
+        ctx.beginPath();ctx.moveTo(row.left,row.top);ctx.lineTo(row.right,row.top);ctx.stroke();
+        ctx.fillStyle='#30372e';ctx.font='49px Baskerville, Georgia, serif';ctx.fillText(row.label,row.left+4,mid+1);
+        ctx.strokeStyle='#756748';ctx.lineWidth=2.6;arrow(ctx,row.right-39,row.right-11,mid);
+      }
+    }
+    ctx.textAlign='center';ctx.fillStyle=dark?'#b1a78e':'#756b56';ctx.font='24px Georgia, serif';
+    ctx.fillText(String(page),pageWidth/2,pageHeight-34);
+  }
   function lindenLeaf(ctx, x, y, length, angle) {
     ctx.save(); ctx.translate(x,y); ctx.rotate(angle); ctx.scale(length, length);
     ctx.lineWidth = .008; ctx.lineJoin = 'round';
@@ -50,36 +105,87 @@ export function createLoungeTableProps(THREE, table, surfaceY) {
     }
     ctx.restore();
   }
-  function pageMap(left) {
-    return canvasMap(640,832,(ctx,w,h)=>{
+  const fortuneFolder=new URL('./fortune-media/',import.meta.url);
+  const coverLayout={left:112,top:0,width:416,height:832};
+  // Coordinates in the supplied 887 × 1774 cover, measured at the needle's bearing.
+  const printed={cx:448,cy:1215,r:57,width:887,height:1774};
+  const paperX=(coverLayout.left+coverLayout.width*printed.cx/printed.width)/pageWidth*leafWidth;
+  const bearing={
+    x:paperX-leafWidth/2,
+    y:(.5-(coverLayout.top+coverLayout.height*printed.cy/printed.height)/pageHeight)*leafDepth,
+    z:leafTop-paperDip(paperX)+.00038-.024,
+    radius:coverLayout.width*printed.r/printed.width/pageWidth*leafWidth
+  };
+  let coverImage=null,skyImage=null,coverTask=null,skyTask=null,compassLifted=false;
+  let ribbonImage=null,ribbonTask=null;
+  // A small restored sample of the supplied engraving fits the compass footprint
+  // exactly. All silver, folds and lettering outside this patch remain the cover.
+  function prepareFortuneRibbon(){
+    if(typeof Image==='undefined')return Promise.resolve(false);
+    if(!ribbonTask)ribbonTask=new Promise(resolve=>{
+      const image=new Image();
+      image.onload=()=>{ribbonImage=image;resolve(true);};
+      image.onerror=()=>{ribbonTask=null;resolve(false);};
+      image.src=new URL('compass-ribbon.webp',fortuneFolder).href;
+    });
+    return ribbonTask;
+  }
+  function paintFortune(ctx,recto) {
+    const w=pageWidth,h=pageHeight;
+    const ink=ctx.createLinearGradient(0,0,w,h);
+    ink.addColorStop(0,'#102731');ink.addColorStop(.52,'#10212f');ink.addColorStop(1,'#0b1724');
+    ctx.fillStyle=ink;ctx.fillRect(0,0,w,h);
+    if(!recto&&skyImage){
+      // A section of the original painted sky fills the leaf edge to edge.
+      const crop=skyImage.width*h/w;
+      ctx.drawImage(skyImage,0,(skyImage.height-crop)*.31,skyImage.width,crop,0,0,w,h);
+    }else if(recto&&coverImage){
+      const c=coverLayout;
+      // The painting keeps its original 1:2 proportions. At the two sides its
+      // own painted grain continues into the wider folio, all the way to the cut edge.
+      const margin=c.left,edgeWidth=100; // stay entirely outside the original title lettering
+      ctx.save();ctx.translate(c.left,0);ctx.scale(-1,1);
+      ctx.drawImage(coverImage,0,0,edgeWidth,printed.height,0,0,margin+.5,h);ctx.restore();
+      ctx.save();ctx.translate(w,0);ctx.scale(-1,1);
+      ctx.drawImage(coverImage,printed.width-edgeWidth,0,edgeWidth,printed.height,0,0,margin+.5,h);ctx.restore();
+      ctx.drawImage(coverImage,c.left,c.top,c.width,c.height);
+      if(compassLifted&&ribbonImage){
+        const sx=c.width/printed.width,sy=c.height/printed.height;
+        ctx.drawImage(ribbonImage,c.left+364*sx,c.top+1132*sy,168*sx,172*sy);
+      }
+    }
+    const seam=ctx.createLinearGradient(0,0,w,0);
+    seam.addColorStop(0,recto?'rgba(1,7,12,.43)':'rgba(0,0,0,0)');
+    seam.addColorStop(.1,'rgba(0,0,0,0)');seam.addColorStop(.88,'rgba(0,0,0,0)');
+    seam.addColorStop(1,recto?'rgba(0,0,0,0)':'rgba(1,7,12,.45)');
+    ctx.fillStyle=seam;ctx.fillRect(0,0,w,h);
+    if(recto)printPage(ctx,2);
+  }
+  function pageMap(page) {
+    if(page===-2||page===2)return canvasMap(960,1248,ctx=>{
+      ctx.save();ctx.scale(1.5,1.5);paintFortune(ctx,page===2);ctx.restore();
+    });
+    const left=page<=0,scale=page===1?1.5:page===-1?1:.75;
+    return canvasMap(pageWidth*scale,pageHeight*scale,ctx=>{
+      const w=pageWidth,h=pageHeight;
+      ctx.scale(scale,scale);
       ctx.fillStyle='#eee5cf';ctx.fillRect(0,0,w,h);
       const paper=ctx.createLinearGradient(0,0,w,0);
       paper.addColorStop(0,left?'#eee5d0':'#d3c5a8');paper.addColorStop(.12,'#eee5d2');
       paper.addColorStop(.85,'#f1e8d5');paper.addColorStop(1,left?'#d7c9ad':'#eee5d1');
       ctx.fillStyle=paper;ctx.fillRect(0,0,w,h);
       grain(ctx,w,h,12000,'rgba(255,255,255,.2)','rgba(114,83,44,.11)');
-      ctx.fillStyle='#665a48';ctx.textAlign='left';ctx.font='19px Georgia, serif';
-      ctx.fillText(left?'Notes from the grove':'Botanical study',70,80);
-      ctx.strokeStyle='#9d927d';ctx.lineWidth=1.5;ctx.beginPath();ctx.moveTo(70,100);ctx.lineTo(570,100);ctx.stroke();
-      if(left) {
-        ctx.fillStyle='#383d2f';ctx.font='italic 72px Georgia, serif';ctx.fillText('Linden',69,254);
-        ctx.fillStyle='#655c48';ctx.font='italic 30px Georgia, serif';ctx.fillText('Tilia cordata',73,311);
-        ctx.font='30px Georgia, serif';ctx.fillStyle='#4b493b';
-        const notes=['Look for the heart-shaped leaf','and trace its veins outward.','A fine row of teeth follows','the gently tapering edge.'];
-        notes.forEach((line,i)=>ctx.fillText(line,73,421+i*51));
-        ctx.strokeStyle='#898369';ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(73,666);ctx.lineTo(181,666);ctx.stroke();
-      } else {
-        ctx.lineCap='round';ctx.strokeStyle='#62684b';ctx.lineWidth=4.5;
-        ctx.beginPath();ctx.moveTo(163,682);ctx.bezierCurveTo(212,584,340,446,408,231);ctx.stroke();
-        for (const [bx,by,x,y,len,angle] of [
-          [215,596,213,576,132,-.84],[270,512,314,490,143,.95],
-          [310,449,296,420,148,-.66],[362,342,388,331,106,.80],[393,259,404,246,95,.18]
-        ]) {
-          ctx.beginPath();ctx.moveTo(bx,by);ctx.lineTo(x,y);ctx.stroke();lindenLeaf(ctx,x,y,len,angle);
-        }
-        ctx.textAlign='center';ctx.fillStyle='#555442';ctx.font='italic 29px Georgia, serif';ctx.fillText('Small-leaved linden',320,727);
+      if(!left){printPage(ctx,page);return;}
+      if(page===0)return;
+      ctx.lineCap='round';ctx.strokeStyle='#62684b';ctx.lineWidth=4.5;
+      ctx.beginPath();ctx.moveTo(163,682);ctx.bezierCurveTo(212,584,340,446,408,231);ctx.stroke();
+      for (const [bx,by,x,y,len,angle] of [
+        [215,596,213,576,132,-.84],[270,512,314,490,143,.95],
+        [310,449,296,420,148,-.66],[362,342,388,331,106,.80],[393,259,404,246,95,.18]
+      ]) {
+        ctx.beginPath();ctx.moveTo(bx,by);ctx.lineTo(x,y);ctx.stroke();lindenLeaf(ctx,x,y,len,angle);
       }
-      ctx.textAlign='center';ctx.fillStyle='#7c725e';ctx.font='22px Georgia, serif';ctx.fillText(left?'12':'13',320,785);
+      ctx.textAlign='center';ctx.fillStyle='#555442';ctx.font='italic 33px Georgia, serif';ctx.fillText('Tilia cordata',320,735);
     });
   }
   const coverMap=canvasMap(640,832,(ctx,w,h)=>{
@@ -87,7 +193,7 @@ export function createLoungeTableProps(THREE, table, surfaceY) {
     grain(ctx,w,h,35000,'rgba(226,186,147,.16)','rgba(25,14,11,.30)');
     ctx.strokeStyle='#a88b64';ctx.lineWidth=2;
     for (const margin of [33,40])ctx.strokeRect(margin+8,margin,w-margin*2-8,h-margin*2);
-    ctx.textAlign='center';ctx.fillStyle='#d1b683';ctx.font='italic 49px Georgia, serif';ctx.fillText('Herbarium',w*.51,h*.46);
+    ctx.textAlign='center';ctx.fillStyle='#dec69a';ctx.font='54px Baskerville, Georgia, serif';ctx.fillText('The Common Room',w*.51,h*.46,w*.82);
     ctx.lineWidth=2;ctx.strokeStyle='#baa173';ctx.beginPath();ctx.moveTo(271,457);ctx.lineTo(382,457);ctx.stroke();
     const hingeShade=ctx.createLinearGradient(0,0,54,0);
     hingeShade.addColorStop(0,'rgba(28,16,10,.35)');hingeShade.addColorStop(.52,'rgba(30,16,10,.24)');
@@ -100,13 +206,155 @@ export function createLoungeTableProps(THREE, table, surfaceY) {
       ctx.strokeStyle='rgba(100,79,56,'+(.14+random()*.22)+')';ctx.lineWidth=.55+random()*.65;
       ctx.beginPath();ctx.moveTo(0,y);ctx.bezierCurveTo(w*.31,y+.5,w*.74,y-.6,w,y+.2);ctx.stroke();
     }
+    // Four folded gatherings show at the cut edge, with a fine lip above each seam.
+    for(const y of [18,42,65,87]){
+      ctx.fillStyle='rgba(95,69,36,.21)';ctx.fillRect(0,y,w,.9);
+      ctx.fillStyle='rgba(255,250,229,.66)';ctx.fillRect(0,y+1,w,.9);
+    }
   });
   const cover=material('#ffffff',{map:coverMap,roughness:.76});
   const leather=material('#523a30',{roughness:.76}), paper=material('#ffffff',{map:foreEdgeMap,roughness:.92});
-  const leftPrint=material('#ffffff',{map:pageMap(true),roughness:.94});
-  const rightPrint=material('#ffffff',{map:pageMap(false),roughness:.94});
+  const relief=canvasMap(320,416,(ctx,w,h)=>{
+    ctx.fillStyle='#808080';ctx.fillRect(0,0,w,h);ctx.scale(.5,.5);star(ctx,true);
+  });
+  relief.colorSpace=THREE.NoColorSpace;
+  const leftPrint=material('#ffffff',{map:pageMap(-1),roughness:.94});
+  const verso=material('#ffffff',{map:pageMap(0),roughness:.94});
+  const skyPrint=material('#ffffff',{map:pageMap(-2),roughness:.93});
+  // The original frame occupies its native aspect on the verso itself. The
+  // narrow strips outside it carry light from its edges as the paper bends.
+  const filmInk={
+    fortuneFrame:{value:skyPrint.map},
+    fortuneFit:{value:new THREE.Vector2(1,1)},
+    fortuneStrength:{value:0},
+    fortuneDecodeVideo:{value:false},
+    fortuneSidesOnly:{value:false}
+  };
+  const leafAspect=leafWidth/leafDepth;
+  let lastFrameAspect=0;
+  function setFortuneFilm(texture,sourceAspect=.5,opacity=1,sideLightOnly=false){
+    const strength=texture&&page===2&&ready()?THREE.MathUtils.clamp(opacity,0,1):0;
+    if(!strength){
+      filmInk.fortuneStrength.value=0;
+      // An inactive video sampler would still ask Three to upload new frames.
+      filmInk.fortuneFrame.value=skyPrint.map;
+      return;
+    }
+    const aspect=Number.isFinite(sourceAspect)&&sourceAspect>0?sourceAspect:.5;
+    if(aspect!==lastFrameAspect){
+      filmInk.fortuneFit.value.set(Math.min(1,aspect/leafAspect),Math.min(1,leafAspect/aspect));
+      lastFrameAspect=aspect;
+    }
+    filmInk.fortuneFrame.value=texture;
+    filmInk.fortuneStrength.value=strength;
+    filmInk.fortuneSidesOnly.value=sideLightOnly;
+    // r161 uploads sRGB stills in sRGB texture storage, whereas a VideoTexture
+    // needs an explicit transfer in the shader, as in Three's map_fragment.
+    filmInk.fortuneDecodeVideo.value=Boolean(texture.isVideoTexture&&texture.colorSpace===THREE.SRGBColorSpace);
+  }
+  skyPrint.customProgramCacheKey=()=>'fortune-wash-on-verso-v1';
+  skyPrint.onBeforeCompile=shader=>{
+    Object.assign(shader.uniforms,filmInk);
+    shader.fragmentShader=shader.fragmentShader.replace('#include <map_pars_fragment>',`
+      #include <map_pars_fragment>
+      uniform sampler2D fortuneFrame;
+      uniform vec2 fortuneFit;
+      uniform float fortuneStrength;
+      uniform bool fortuneDecodeVideo;
+      uniform bool fortuneSidesOnly;
+      vec3 fortuneEdgeSample(bool side, float edge, float inset, float along) {
+        float crossAxis = mix(inset, 1.0-inset, edge);
+        vec2 at = side ? vec2(crossAxis,along) : vec2(along,crossAxis);
+        return texture2D(fortuneFrame,clamp(at,0.0,1.0)).rgb;
+      }
+      vec3 fortuneWash(bool side, float edge, float along, float distanceIntoMargin) {
+        // Each tap stays in the outermost three percent of the original.
+        // The vertical spread broadens away from the picture, dissolving fine
+        // detail while retaining the colour of glows moving through the frame.
+        float t = clamp(distanceIntoMargin,0.0,1.0);
+        float feather = 1.25*t/(0.25+t);
+        float inset = .029*feather;
+        float span = .165*feather;
+        vec3 wash = .22*fortuneEdgeSample(side,edge,inset*.19,along);
+        wash += .19*fortuneEdgeSample(side,edge,inset*.53,along-span*.19);
+        wash += .19*fortuneEdgeSample(side,edge,inset*.47,along+span*.19);
+        wash += .13*fortuneEdgeSample(side,edge,inset*.81,along-span*.52);
+        wash += .13*fortuneEdgeSample(side,edge,inset*.73,along+span*.52);
+        wash += .07*fortuneEdgeSample(side,edge,inset,along-span);
+        wash += .07*fortuneEdgeSample(side,edge,inset*.89,along+span);
+        return wash;
+      }`);
+    shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>',`
+      if (fortuneStrength > 0.0) {
+        // The verso geometry already orients its UVs as read, from fore-edge
+        // to gutter and from foot to head. Turning the leaf moves the ink with it.
+        vec2 frameUv = (vMapUv-.5)/fortuneFit+.5;
+        bool side = fortuneFit.x < 1.0;
+        float across = side ? frameUv.x : frameUv.y;
+        float along = side ? frameUv.y : frameUv.x;
+        float beyond = max(-across,across-1.0);
+        if (!fortuneSidesOnly || beyond > 0.0) {
+          float fit = side ? fortuneFit.x : fortuneFit.y;
+          float margin = max(.00001,(1.0-fit)/(2.0*fit));
+          float distanceIntoMargin = clamp(beyond/margin,0.0,1.0);
+          vec3 printColor;
+          if (beyond > 0.0) {
+            printColor = fortuneWash(side,step(.5,across),along,distanceIntoMargin);
+          } else {
+            printColor = texture2D(fortuneFrame,frameUv).rgb;
+          }
+          if (fortuneDecodeVideo) {
+            printColor = mix(pow(printColor*.9478672986+vec3(.0521327014),vec3(2.4)),
+                             printColor*.0773993808,vec3(lessThanEqual(printColor,vec3(.04045))));
+          }
+          // Subtle light and shade from the real sheet keep the original
+          // pigments readable under the warm hearth light and in both XR eyes.
+          vec3 incident = (reflectedLight.directDiffuse+reflectedLight.indirectDiffuse)/
+                          max(diffuseColor.rgb,vec3(.001));
+          printColor *= mix(vec3(1.0),clamp(incident,vec3(.22),vec3(1.65)),.23);
+          printColor *= 1.0-.16*smoothstep(.87,1.0,vMapUv.x);
+          printColor *= 1.0-.09*distanceIntoMargin;
+          outgoingLight = mix(outgoingLight,printColor,fortuneStrength);
+        }
+      }
+      #include <opaque_fragment>`);
+  };
+  const prints=[1,2,3].map(page=>material('#ffffff',{map:pageMap(page),roughness:.92,
+    ...(page===1?{bumpMap:relief,bumpScale:.00070}:{})}));
+  function refreshFortunePage(recto){
+    const map=recto?prints[1].map:skyPrint.map;
+    const ctx=map.image.getContext('2d');
+    ctx.save();ctx.scale(1.5,1.5);paintFortune(ctx,recto);ctx.restore();map.needsUpdate=true;
+    table.parent?.userData.requestRender?.();
+  }
+  function loadPainting(name,recto){
+    return new Promise((resolve,reject)=>{
+      const image=new Image();
+      image.onload=()=>{
+        if(recto)coverImage=image;else skyImage=image;
+        refreshFortunePage(recto);resolve(image);
+      };
+      image.onerror=()=>reject(new Error('Could not load '+name));
+      image.src=new URL(name,fortuneFolder).href;
+    });
+  }
+  function prepareFortuneArt(){
+    if(typeof Image==='undefined')return Promise.resolve(null);
+    if(!coverTask)coverTask=loadPainting('cover.png',true).catch(()=>{coverTask=null;return null;});
+    if(!skyTask)skyTask=loadPainting('sky.jpg',false).catch(()=>{skyTask=null;});
+    return coverTask;
+  }
 
-  // Constant thickness at the outer edge; each printed leaf dips very gently into the gutter.
+  function layerColumns(width,corner){
+    const columns=[0,corner*.12,corner*.5,corner];
+    for(let i=1;i<18;i++)columns.push(width*i/18);
+    return columns.concat(width-corner,width-corner*.5,width-corner*.12,width);
+  }
+  function cornerCut(x,width,corner){
+    const d=Math.min(x,width-x);
+    return d>=corner?0:corner-Math.sqrt(Math.max(0,corner*corner-(corner-d)**2));
+  }
+  // The leaves rise gently out of the gutter and fall again toward the fore-edge.
   function bindingLayer(parent,name,width,depth,bottom,top,finishes,readSide=0,corner=.004) {
     const points=[],uv=[],indices=[],groups=[];
     function quad(a,b,c,d,coords,slot){
@@ -117,16 +365,12 @@ export function createLoungeTableProps(THREE, table, surfaceY) {
       const last=groups[groups.length-1];
       if(last && last.slot===slot)last.count+=6;else groups.push({start,count:6,slot});
     }
-    function cut(x){
-      const d=Math.min(x,width-x);
-      return d>=corner?0:corner-Math.sqrt(Math.max(0,corner*corner-(corner-d)**2));
-    }
-    const corners=[0,corner*.12,corner*.5,corner,width*.09,width*.23,width*.45,width*.72,width-corner,width-corner*.5,width-corner*.12,width];
-    const bend=x=>.0025*Math.exp(-x/.023);
+    const corners=layerColumns(width,corner);
+    const bend=paperDip;
     for (let face=0;face<4;face++) {
       for(let i=0;i<corners.length-1;i++){
         const x=corners[i],n=corners[i+1],u=x/width,v=n/width;
-        const z=depth/2-cut(x),zn=depth/2-cut(n);
+        const z=depth/2-cornerCut(x,width,corner),zn=depth/2-cornerCut(n,width,corner);
         const hi=top-(readSide===1?bend(x):0),hn=top-(readSide===1?bend(n):0);
         const lo=bottom+(readSide===-1?bend(x):0),ln=bottom+(readSide===-1?bend(n):0);
         if(face===0)quad([x,hi,-z],[x,hi,z],[n,hn,zn],[n,hn,-zn],[u,1,u,0,v,0,v,1],0);
@@ -136,8 +380,10 @@ export function createLoungeTableProps(THREE, table, surfaceY) {
       }
     }
     const z=depth/2-corner;
-    quad([width,bottom,z],[width,bottom,-z],[width,top,-z],[width,top,z],[0,0,1,0,1,1,0,1],2);
-    quad([0,bottom,-z],[0,bottom,z],[0,top,z],[0,top,-z],[0,0,1,0,1,1,0,1],2);
+    const low=x=>bottom+(readSide===-1?bend(x):0);
+    const high=x=>top-(readSide===1?bend(x):0);
+    quad([width,low(width),z],[width,low(width),-z],[width,high(width),-z],[width,high(width),z],[0,0,1,0,1,1,0,1],2);
+    quad([0,low(0),-z],[0,low(0),z],[0,high(0),z],[0,high(0),-z],[0,0,1,0,1,1,0,1],2);
     const geometry=new THREE.BufferGeometry();
     geometry.setAttribute('position',new THREE.Float32BufferAttribute(points,3));
     geometry.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
@@ -145,15 +391,70 @@ export function createLoungeTableProps(THREE, table, surfaceY) {
     for(const {start,count,slot} of groups)geometry.addGroup(start,count,slot);
     return mesh(parent,name,geometry,finishes);
   }
-  const book=new THREE.Group();book.name='Bound herbarium';book.userData.loungeProp='book';
+  const book=new THREE.Group();book.name='The Common Room folio';book.userData.loungeProp='book';
   book.position.set(-.09,surfaceY,-.045);book.rotation.y=-.16;table.add(book);
   const fixed=new THREE.Group(),hinge=new THREE.Group();
   fixed.position.x=hinge.position.x=-.131;book.add(fixed,hinge);
   hinge.position.y=.0215;
   bindingLayer(fixed,'Back board',.267,.348,0,.005,[leather,leather,leather]);
-  bindingLayer(fixed,'Right gathering',.260,.338,.005,.0212,[rightPrint,paper,paper],1);
+  const menuLeaf=bindingLayer(fixed,'Right gathering',leafWidth,leafDepth,.005,leafTop,[prints[2],paper,paper],1);
   bindingLayer(hinge,'Left gathering',.260,.338,.0001,.0163,[paper,leftPrint,paper],-1);
   bindingLayer(hinge,'Tooled leather front board',.267,.348,.0163,.0213,[cover,leather,leather]);
+  const columns=layerColumns(leafWidth,.004),openingAngle=Math.PI*.956;
+  const rightGap=index=>.00030+(1-index)*.00038;
+  const paperThickness=.00016;
+  // Each real leaf carries its own recto and verso. During the turn its outer
+  // edge lags the sewn edge, so the first printed page crosses the gutter intact.
+  function looseLeaf(index){
+    const strips=4,stride=strips+1,sideCount=columns.length*stride;
+    const geo=new THREE.BufferGeometry();
+    const pos=new THREE.Float32BufferAttribute(new Float32Array(sideCount*2*3),3);
+    pos.setUsage(THREE.DynamicDrawUsage);
+    const uv=[],indices=[];
+    for(let face=0;face<2;face++){
+      const start=indices.length;
+      for(let i=0;i<columns.length;i++){
+        const u=columns[i]/leafWidth;
+        for(let j=0;j<=strips;j++){
+          uv.push(face?1-u:u,1-j/strips);
+          if(i===columns.length-1||j===strips)continue;
+          const a=face*sideCount+i*stride+j,b=a+1,c=b+stride,d=a+stride;
+          if(face)indices.push(a,c,b,a,d,c);else indices.push(a,b,c,a,c,d);
+        }
+      }
+      geo.addGroup(start,indices.length-start,face);
+    }
+    geo.setAttribute('position',pos);geo.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
+    geo.setIndex(indices);
+    geo.boundingSphere=new THREE.Sphere(new THREE.Vector3(0,.12,0),.36);
+    const sheet=mesh(fixed,'Folio leaf '+(index+1),geo,[prints[index],index===0?skyPrint:verso]);
+    sheet.castShadow=false;
+    let current=-1;
+    function pose(t){
+      if(t===current)return;
+      current=t;
+      const curl=Math.sin(t*Math.PI),spineY=.0215+.0025*t;
+      for(let i=0;i<columns.length;i++){
+        const x=columns[i],u=x/leafWidth,dip=paperDip(x);
+        const depth=leafDepth/2-cornerCut(x,leafWidth,.004);
+        const rightY=leafTop-.0215-dip+rightGap(index);
+        const leftY=.0001+dip-rightGap(1-index);
+        for(let j=0;j<=strips;j++){
+          const v=j/strips,z=depth*(2*v-1);
+          const angle=t*openingAngle+curl*((.48-u)*.64+(v-.5)*u*.29);
+          const c=Math.cos(angle),s=Math.sin(angle);
+          for(let face=0;face<2;face++){
+            const y=rightY+(leftY-rightY)*t+(face?-.5:.5)*paperThickness;
+            pos.setXYZ(face*sideCount+i*stride+j,c*x-s*y,spineY+s*x+c*y,z);
+          }
+        }
+      }
+      pos.needsUpdate=true;geo.computeVertexNormals();
+    }
+    pose(0);
+    return {sheet,pose,get fraction(){return current;}};
+  }
+  const leaves=[looseLeaf(0),looseLeaf(1)];
   // Rounded leather back, with three raised bands following the case rather than the page.
   const spineProfile=new THREE.Shape();spineProfile.moveTo(0,.001);spineProfile.quadraticCurveTo(-.014,.002,-.014,.0215);
   spineProfile.quadraticCurveTo(-.014,.040,0,.042);spineProfile.closePath();
@@ -197,19 +498,95 @@ export function createLoungeTableProps(THREE, table, surfaceY) {
   handleGeo.computeVertexNormals();
   mesh(cup,'Pulled loop handle',handleGeo,material('#91a396',{roughness:.39}));
 
-  let progress=0,open=false;
+  let progress=0,open=false,page=1,turn=null,closeProgress=1;
+  const closing=[0,0],pageHits=[];
+  const ready=()=>open&&progress===1&&!turn;
+  function setBookOpen(value){
+    const wanted=Boolean(value);
+    if(wanted===open)return;
+    open=wanted;
+    if(!open){
+      setFortuneFilm(null);
+      closeProgress=progress||1;
+      leaves.forEach((leaf,i)=>{closing[i]=leaf.fraction;});
+    }else{
+      leaves.forEach(leaf=>leaf.pose(0));
+    }
+    page=1;turn=null;
+  }
+  function turnPage(direction){
+    if(!ready()||(direction!==1&&direction!==-1))return false;
+    const to=page+direction;
+    if(to<1||to>3)return false;
+    if(page===2)setFortuneFilm(null);
+    if(to===2){void prepareFortuneArt();void prepareFortuneRibbon();}
+    turn={to,forward:direction>0,leaf:leaves[Math.min(page,to)-1],elapsed:0};
+    return true;
+  }
   return {
-    book,cup,
+    book,cup,prepareFortuneArt,prepareFortuneRibbon,setFortuneFilm,fortuneCompass:bearing,
+    setFortuneCompassLifted(value){
+      if(value===compassLifted)return;
+      compassLifted=value;refreshFortunePage(true);
+    },
+    // Sample the settled sky face of the first turned sheet in book space.
+    // Its fore-edge and gutter retain the real binding curvature under the film.
+    fortuneVersoPoint(u,v,out){
+      const x=(1-u)*leafWidth,dip=paperDip(x);
+      const y=.0001+dip-rightGap(1)-paperThickness/2;
+      const c=Math.cos(openingAngle),sn=Math.sin(openingAngle);
+      return out.set(fixed.position.x+c*x-sn*y,.024+sn*x+c*y,(.5-v)*leafDepth);
+    },
     get isOpen(){return open;},
-    get isAnimating(){return progress!==(open?1:0);},
-    toggleBook(){open=!open;},
+    get isAnimating(){return progress!==(open?1:0)||Boolean(turn);},
+    get bookReady(){return ready();},
+    get pageBusy(){return Boolean(turn);},
+    get currentPage(){return page;},
+    setBookOpen,turnPage,
+    toggleBook(){setBookOpen(!open);},
+    pageAction(raycaster,outPoint){
+      if(!ready())return null;
+      book.updateWorldMatrix(true,true);
+      pageHits.length=0;
+      const hit=raycaster.intersectObject(book,true,pageHits)[0];
+      if(hit?.object!==(leaves[page-1]?.sheet??menuLeaf)||hit.face.materialIndex!==0)return null;
+      const x=hit.uv.x*pageWidth,y=(1-hit.uv.y)*pageHeight;
+      const row=pageRows[page-1].find(row=>x>=row.left&&x<=row.right&&y>=row.top&&y<row.bottom);
+      if(!row)return null;
+      outPoint?.copy(hit.point);
+      return row.id;
+    },
+    pageActionPoint(action,out,u=.5,v=.5){
+      if(!ready())return null;
+      const row=pageRows[page-1].find(entry=>entry.id===action);
+      if(!row)return null;
+      const x=(row.left+(row.right-row.left)*u)/pageWidth*leafWidth;
+      const z=((row.top+(row.bottom-row.top)*v)/pageHeight-.5)*leafDepth;
+      const i=columns.findIndex(col=>col>=x);
+      const a=columns[Math.max(0,i-1)],b=columns[i];
+      const dip=a===b?paperDip(x):THREE.MathUtils.lerp(paperDip(a),paperDip(b),(x-a)/(b-a));
+      out.set(x,leafTop-dip+(page===3?0:rightGap(page-1)+paperThickness/2),z);
+      return menuLeaf.localToWorld(out);
+    },
     update(dt,reducedMotion=false){
+      const delta=Math.min(dt,.1);
       const goal=open?1:0;
-      if(progress===goal)return;
-      progress=reducedMotion?goal:Math.max(0,Math.min(1,progress+(open?1:-1)*Math.min(dt,.10)/.55));
-      const ease=progress*progress*(3-2*progress);
-      hinge.rotation.z=ease*Math.PI*.956;
-      hinge.position.y=.0215+.0025*ease;
+      if(progress!==goal){
+        progress=reducedMotion?goal:Math.max(0,Math.min(1,progress+(open?1:-1)*delta/.55));
+        const ease=progress*progress*(3-2*progress);
+        hinge.rotation.z=ease*openingAngle;hinge.position.y=.0215+.0025*ease;
+        spine.scale.y=1-.56*ease;
+        if(!open){
+          const r=progress/closeProgress;
+          leaves.forEach((leaf,i)=>leaf.pose(closing[i]*r*r*(3-2*r)));
+        }
+      }
+      if(turn){
+        turn.elapsed=reducedMotion?1:Math.min(1,turn.elapsed+delta/.55);
+        const t=turn.elapsed,ease=t*t*(3-2*t);
+        turn.leaf.pose(turn.forward?ease:1-ease);
+        if(t===1){page=turn.to;turn=null;}
+      }
     }
   };
 }

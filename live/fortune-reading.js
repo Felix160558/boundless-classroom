@@ -1,0 +1,331 @@
+import {drawFortune,createFortunePlayback} from './fortune-media.js?v=fortune-book-92';
+import {createFortuneSpread} from './fortune-spread.js?v=fortune-flight-96';
+import {createFortuneSound} from './fortune-sound.js?v=fortune-sound-94';
+
+const riseDuration=.66,spinDuration=1.9,landingDuration=1.04;
+
+// This reader belongs to the lounge visit. Closing the book, turning a page
+// or changing input mode hides it without rolling another card.
+export function createFortuneReading(THREE,props,requestFrame) {
+  const sound=createFortuneSound();
+  let art=null,player=null,filmTexture=null,visible=false,phase='cover';
+  let pending=null,saved=null,face=null,held=null;
+  let preparing=null,compassLoadFailed=false;
+  let angle=0,spinFrom=0,spinRate=0,age=0;
+  const state={phase,angle,outcome:null,riseProgress:0,spinProgress:0,landingProgress:0,
+    reducedMotion:false,aspect:1,fov:55,immersive:false,viewerPosition:null,viewerQuaternion:null,
+    preparingCompass:false,compassLoadFailed:false,holdFinalFrame:false};
+  const point=new THREE.Vector3(),unit=new THREE.Vector3(1,1,1);
+  const grip=new THREE.Matrix4(),relative=new THREE.Matrix4(),desired=new THREE.Matrix4();
+  const cardStart=new THREE.Vector3(),cardAt=new THREE.Vector3();
+  const desktopPose=new THREE.Quaternion(),desktopRotation=new THREE.Euler(0,0,0,'YXZ');
+  const loader=new THREE.TextureLoader();
+  const trail=Array.from({length:24},()=>({at:0,p:new THREE.Vector3()}));
+  const motionPoint=new THREE.Vector3(),throwVelocity=new THREE.Vector3(),recentDelta=new THREE.Vector3();
+  const cameraBasis=new THREE.Quaternion(),inverseBasis=new THREE.Quaternion();
+  let trailSize=0,nextSample=0,lastMovement=0;
+
+  // Record the input point, never the interpolated card. A distant selection
+  // can travel from the paper into a completely stationary hand.
+  function sampleCardMotion(gesture,ray,trackingPosition,now){
+    if(gesture.desktop){
+      motionPoint.copy(ray.ray.direction).multiplyScalar(gesture.distance);
+      gesture.lastDirection.copy(ray.ray.direction);
+      if(ray.camera){
+        ray.camera.getWorldQuaternion(cameraBasis);
+        motionPoint.applyQuaternion(inverseBasis.copy(cameraBasis).invert());
+      }else cameraBasis.identity();
+    }else{
+      if(!trackingPosition){trailSize=0;return;}
+      motionPoint.copy(trackingPosition);
+    }
+    const prior=trail[(nextSample+trail.length-1)%trail.length];
+    if(trailSize){
+      const elapsed=now-prior.at,distance=motionPoint.distanceTo(prior.p);
+      // Never infer a flick across tracking gaps, a teleport or one bad pose.
+      if(elapsed<0||elapsed>110||(distance>.068&&distance>Math.max(1,elapsed)*.009)){
+        trailSize=0;lastMovement=0;
+      }else{
+        if(distance>.0015)lastMovement=now;
+        // Events and the frame loop sometimes sample the same pose together.
+        // Keep the first timestamp so consecutive high-rate input can accumulate.
+        if(elapsed<4)return;
+      }
+    }
+    const slot=trail[nextSample];
+    slot.at=now;slot.p.copy(motionPoint);
+    nextSample=(nextSample+1)%trail.length;
+    trailSize=Math.min(trailSize+1,trail.length);
+  }
+  function releaseVelocity(gesture,now){
+    if(trailSize<3||now-lastMovement>58)return null;
+    const latest=trail[(nextSample+trail.length-1)%trail.length];
+    if(now-latest.at>62)return null;
+    let first=latest,tail=latest,path=0;
+    for(let i=2;i<=trailSize;i++){
+      const sample=trail[(nextSample+trail.length-i)%trail.length];
+      if(latest.at-sample.at>106)break;
+      path+=first.p.distanceTo(sample.p);first=sample;
+      if(latest.at-tail.at<36)tail=sample;
+    }
+    const elapsed=(now-first.at)*.001;
+    if(elapsed<.026||tail===latest)return null;
+    throwVelocity.subVectors(latest.p,first.p);
+    const distance=throwVelocity.length(),speed=distance/elapsed;
+    if(distance<(gesture.desktop?.040:.054)||speed<(gesture.desktop?.58:.81)||distance<path*.66)return null;
+    // Someone returning their wrist, or stopping it before letting go, is
+    // placing the card. Its earlier forward movement must not launch it.
+    recentDelta.subVectors(latest.p,tail.p);
+    const recentTime=Math.max(.012,(now-tail.at)*.001);
+    if(recentDelta.dot(throwVelocity)<distance*recentTime*speed*.32)return null;
+    if(gesture.desktop){
+      throwVelocity.applyQuaternion(cameraBasis);
+      throwVelocity.addScaledVector(gesture.lastDirection,distance*.32);
+    }
+    return throwVelocity.setLength(Math.min(3.8,speed));
+  }
+  function change(next){
+    phase=next;age=0;requestFrame();
+  }
+  function clearFilm(){
+    art.setVideo(null,.5);
+    filmTexture?.dispose();filmTexture=null;
+    player.clear();
+  }
+  function landCard(){
+    if(!pending?.ended||!pending.face)return;
+    const oldFace=face;
+    face=pending.face;saved=pending.result;pending=null;
+    art.setCard(face);oldFace?.dispose();
+    clearFilm();change(visible?'revealing':'result');
+  }
+  function fetchFace(round){
+    if(round.fetching||round.face)return;
+    round.fetching=true;round.faceError=false;
+    loader.load(round.result.cardUrl,texture=>{
+      if(pending!==round){texture.dispose();return;}
+      texture.colorSpace=THREE.SRGBColorSpace;texture.anisotropy=4;
+      round.face=texture;round.fetching=false;
+      landCard();
+    },undefined,()=>{
+      if(pending!==round)return;
+      round.fetching=false;round.faceError=true;
+      if(round.ended)change('error');
+    });
+  }
+  function startFilm(){
+    if(!pending||!visible||pending.ended)return;
+    sound.quiet();
+    change('loading');
+    void player.play();
+  }
+  function ensure(){
+    if(art)return;
+    art=createFortuneSpread(THREE,props,()=>sound.land());
+    player=createFortunePlayback({
+      onPlaying(result){
+        if(!visible||result!==pending?.result)return;
+        if(phase!=='playing')change('playing');
+      },
+      onEnded(result){
+        if(result!==pending?.result)return;
+        pending.ended=true;
+        if(pending.face)landCard();
+        else change(pending.faceError?'error':'loading');
+      },
+      onBlocked(result){if(visible&&result===pending?.result)change('blocked');},
+      onError(result){if(visible&&result===pending?.result)change('error');},
+    });
+  }
+  function spin(speed){
+    if(!visible||phase!=='ready'||pending)return;
+    const result=drawFortune();
+    const round={result,face:null,fetching:false,faceError:false,ended:false,omenPlayed:false};
+    pending=round;
+    spinFrom=angle;spinRate=speed;
+    change('spinning');
+    sound.flick(Math.abs(speed));
+    player.prepare(result);
+    // Invoked in the releasing input event, before the dial finishes turning.
+    void player.prime();
+    filmTexture=new THREE.VideoTexture(player.video);
+    filmTexture.colorSpace=THREE.SRGBColorSpace;
+    art.setVideo(filmTexture,result.aspect);
+    fetchFace(round);
+  }
+  function retry(){
+    if(!pending)return;
+    if(pending.ended){change('loading');fetchFace(pending);}
+    else startFilm();
+  }
+  function setVisible(on){
+    if(on===visible)return;
+    visible=on;
+    if(on){
+      ensure();
+      art.setVisible(true);
+      if(pending){
+        if(phase==='loading'||phase==='playing')startFilm();
+      }else change(saved?'result':'cover');
+    }else{
+      preparing=null;compassLoadFailed=false;
+      if(held)release(held.owner,true);
+      sound.suspend();
+      player.suspend();
+      art.setVisible(false);
+    }
+    requestFrame();
+  }
+  function look(ray,tip=null){
+    return visible?art.pick(ray,tip):null;
+  }
+  function raiseCompass(){
+    if(phase!=='cover'&&phase!=='result')return false;
+    sound.unlock();
+    if(preparing)return true;
+    const attempt={};preparing=attempt;compassLoadFailed=false;
+    requestFrame();
+    const complete=ready=>{
+      if(preparing!==attempt)return;
+      preparing=null;
+      if(ready){angle=0;change('rising');sound.lift();}
+      else{compassLoadFailed=true;requestFrame();}
+    };
+    art.prepareCompass().then(complete,()=>complete(false));
+    return true;
+  }
+  function press(owner,hit,ray,handPosition=null,handRotation=null,motionPosition=null){
+    if(!visible||!hit||held)return false;
+    if(hit.kind==='redraw')return raiseCompass();
+    if(hit.kind==='resume'&&(phase==='error'||phase==='blocked')){
+      sound.unlock();retry();return true;
+    }
+    if(hit.kind==='needle'&&phase==='ready'){
+      const at=Number.isFinite(hit.angle)?hit.angle:art.angleAt(ray,handPosition);
+      if(!Number.isFinite(at))return false;
+      sound.unlock();
+      held={owner,kind:'needle',direct:Boolean(hit.near),last:at,travel:0,from:angle,
+        movedAt:performance.now(),velocity:0};
+      return true;
+    }
+    if(hit.kind==='card'&&phase==='result'){
+      sound.unlock();
+      art.cardMatrix(desired);cardStart.setFromMatrixPosition(desired);
+      const distance=hit.point.distanceTo(ray.ray.origin);
+      const position=handPosition||ray.ray.at(distance,point);
+      const rotation=handRotation||desktopPose.identity();
+      grip.compose(position,rotation,unit);
+      relative.copy(grip).invert().multiply(desired);
+      // A selection at a distance brings the card to the grip. A near grab
+      // preserves the exact spot on the paper where the fingers closed.
+      cardAt.setFromMatrixPosition(relative);
+      if(cardAt.length()>.125)relative.setPosition(cardAt.setLength(.055));
+      held={owner,kind:'card',distance:distance*.78,time:performance.now(),
+        startDirection:ray.ray.direction.clone(),lastDirection:ray.ray.direction.clone(),desktop:!handRotation};
+      trailSize=0;nextSample=0;lastMovement=0;
+      sampleCardMotion(held,ray,motionPosition||handPosition,held.time);
+      art.holdCard(desired);requestFrame();return true;
+    }
+    return false;
+  }
+  function move(owner,ray,handPosition=null,handRotation=null,motionPosition=null){
+    if(!held||held.owner!==owner||!visible)return;
+    if(held.kind==='needle'){
+      // Once grabbed by ray, stay on that ray even if the wrist passes close to the dial.
+      const at=art.angleAt(ray,held.direct?handPosition:null);
+      if(!Number.isFinite(at))return;
+      const delta=Math.atan2(Math.sin(at-held.last),Math.cos(at-held.last));
+      if(Math.abs(delta)>.001){
+        const now=performance.now(),interval=Math.max(.008,(now-held.movedAt)/1000);
+        held.velocity=THREE.MathUtils.lerp(held.velocity,delta/interval,1-Math.exp(-interval/.035));
+        held.movedAt=now;
+      }
+      angle+=delta;held.last=at;held.travel+=delta;
+    }else{
+      let position=handPosition,rotation=handRotation;
+      if(held.desktop){
+        position=ray.ray.at(held.distance,point);
+        const dx=ray.ray.direction.x-held.startDirection.x,dy=ray.ray.direction.y-held.startDirection.y;
+        rotation=desktopPose.setFromEuler(desktopRotation.set(-dy*2.6,dx*3.4,0));
+      }
+      if(!position||!rotation)return;
+      const now=performance.now();
+      sampleCardMotion(held,ray,motionPosition||handPosition,now);
+      desired.compose(position,rotation,unit).multiply(relative);
+      cardAt.setFromMatrixPosition(desired).lerp(cardStart,1-THREE.MathUtils.smoothstep((now-held.time)/1000,0,.18));
+      desired.setPosition(cardAt);
+      art.holdCard(desired);
+    }
+    requestFrame();
+  }
+  function release(owner,cancel=false){
+    if(!held||held.owner!==owner)return;
+    const gesture=held;held=null;
+    if(gesture.kind==='card'){
+      const velocity=!cancel&&visible&&releaseVelocity(gesture,performance.now());
+      if(velocity&&art.throwCard(velocity)){
+        // The flying card now owns the exact texture it was carrying. A new
+        // roll may replace the visible page while that texture is in flight.
+        face=null;saved=null;change('cover');
+      }else art.releaseCard();
+      trailSize=0;
+    }else if(!cancel&&Math.abs(gesture.travel)>=.20){
+      const moving=performance.now()-gesture.movedAt<160;
+      const velocity=moving&&Math.abs(gesture.velocity)>.45?gesture.velocity:Math.sign(gesture.travel)*2;
+      spin(Math.sign(velocity)*THREE.MathUtils.clamp(Math.abs(velocity),2,11));
+    }else angle=gesture.from;
+    requestFrame();
+  }
+  function update(dt,view){
+    if(!visible)return;
+    age+=dt;
+    const riseTime=view.reducedMotion ? .08 : riseDuration;
+    const coastTime=view.reducedMotion ? .24 : spinDuration;
+    const landingTime=view.reducedMotion ? .10 : landingDuration;
+    if(phase==='rising'&&age>=riseTime)change('ready');
+    if(phase==='spinning'){
+      const t=Math.min(age/coastTime,1);
+      // Integrate a decelerating angular velocity from the release pose. Both
+      // the pointer and the outcome effects use this clock, at either refresh rate.
+      angle=spinFrom+spinRate*coastTime*(1-Math.pow(1-t,3))/3;
+      if(t>=.60&&t<1&&!pending.omenPlayed){
+        pending.omenPlayed=true;
+        sound.omen(pending.result.id,Math.max(0,(1-t)*coastTime-.025));
+      }
+      if(t>=1)startFilm();
+    }else if(phase==='revealing'&&(view.reducedMotion||age>=landingTime)){
+      change('result');sound.land();
+    }
+    state.phase=phase;state.angle=angle;state.outcome=pending?.result.id??null;
+    state.holdFinalFrame=Boolean(pending?.ended);
+    state.preparingCompass=Boolean(preparing);state.compassLoadFailed=compassLoadFailed;
+    state.spinProgress=phase==='spinning'?Math.min(1,age/coastTime):0;
+    state.riseProgress=phase==='rising'?Math.min(1,age/riseTime):0;
+    state.landingProgress=phase==='revealing'?Math.min(1,age/landingTime):0;
+    state.reducedMotion=view.reducedMotion;state.aspect=view.aspect;state.fov=view.fov;
+    state.immersive=view.immersive;state.viewerPosition=view.viewerPosition;state.viewerQuaternion=view.viewerQuaternion;
+    art.update(dt,state);
+  }
+  function keyboard(){
+    if(!visible||held)return;
+    if(phase==='ready'){sound.unlock();spin(5);}
+    else if(phase==='cover'||phase==='result')raiseCompass();
+    else if(phase==='blocked'||phase==='error'){sound.unlock();retry();}
+  }
+  function keyLabel(){
+    if(!visible)return '';
+    if(preparing)return 'Preparing compass…';
+    if(compassLoadFailed)return 'Retry compass';
+    switch(phase){
+      case 'cover':return 'Raise the compass';
+      case 'ready':return 'Turn the compass needle to draw';
+      case 'result':return 'Raise the compass to draw again';
+      case 'blocked':return 'Play film';
+      case 'error':return 'Retry this draw';
+      default:return '';
+    }
+  }
+  return {setVisible,look,press,move,release,update,keyboard,keyLabel,
+    get canActivate(){return !preparing;},
+    get visible(){return visible;},get phase(){return phase;},owns:owner=>Boolean(held&&held.owner===owner)};
+}

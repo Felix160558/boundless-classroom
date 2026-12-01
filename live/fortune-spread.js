@@ -1,0 +1,386 @@
+import {createReferenceCompass} from './fortune-reference-compass.js?v=fortune-compass-93';
+import {createCompassEffects} from './fortune-compass-effects.js?v=fortune-compass-93';
+
+// The spread and its input move with the book. A thrown card travels in room space.
+const halfTurn=Math.PI;
+const raisedPhases=new Set(['ready','spinning','blocked','error','loading']);
+
+function skyStars(THREE){
+  // Fixed pinpricks belong to the open verso, keeping parallax at the paper's depth.
+  const points=[],phases=[];
+  for(const [x,z,t] of [[-.349,-.114,2],[-.245,-.077,4],[-.296,.018,0],[-.187,.084,3],[-.319,.125,6]]){
+    points.push(x,.026+(-x-.131)*.143,z);phases.push(t);
+  }
+  const geometry=new THREE.BufferGeometry();
+  geometry.setAttribute('position',new THREE.Float32BufferAttribute(points,3));
+  geometry.setAttribute('phase',new THREE.Float32BufferAttribute(phases,1));
+  const uniforms={time:{value:0},strength:{value:1}};
+  const material=new THREE.ShaderMaterial({uniforms,transparent:true,depthWrite:false,
+    vertexShader:`attribute float phase; uniform float time; varying float glow;
+    void main(){vec4 p=modelViewMatrix*vec4(position,1.0); glow=.48+.26*sin(time+phase);
+    gl_Position=projectionMatrix*p;gl_PointSize=clamp(2.0/max(.25,-p.z),1.5,6.0);}`,
+    fragmentShader:`varying float glow;uniform float strength;void main(){vec2 p=gl_PointCoord-.5;float r=dot(p,p);
+      float a=exp(-r*30.0)*glow*strength;if(a<.02) discard;gl_FragColor=vec4(1.0,.91,.72,a);
+      #include <colorspace_fragment>
+    }`});
+  const stars=new THREE.Points(geometry,material);stars.raycast=()=>{};
+  return {stars,uniforms};
+}
+
+export function createFortuneSpread(THREE,props,onCardReturned){
+  const root=new THREE.Group();root.name='Fortune Draw';root.visible=false;props.book.add(root);
+  const face=new THREE.Group();face.name='Fortune recto';face.position.set(-.001,.024,0);
+  face.rotation.x=-halfTurn/2;root.add(face);
+  const bronze=new THREE.MeshStandardMaterial({color:'#8d6c43',roughness:.44,metalness:.47});
+  function part(parent,name,geo,mat){
+    const item=new THREE.Mesh(geo,mat);item.name=name;parent.add(item);return item;
+  }
+  const reference=createReferenceCompass(THREE);
+  const {dial,pointerPivot,radius,restAngle}=reference;
+  let textureReady=false,coverReady=false,coverFailed=false,retryVisible=false;
+  reference.ready.then(ok=>{textureReady=ok;});
+  face.add(dial);
+  const fx=createCompassEffects(THREE,dial);
+  const stamp=props.fortuneCompass;
+  const readyCentre=new THREE.Vector3(0,.030,.034);
+  const printCentre=new THREE.Vector3(stamp.x,stamp.y,stamp.z+.00024);
+  const smallScale=stamp.radius/radius;
+  const shadowCanvas=document.createElement('canvas');shadowCanvas.width=shadowCanvas.height=96;
+  const shadowCtx=shadowCanvas.getContext('2d');
+  const shade=shadowCtx.createRadialGradient(48,48,5,48,48,47);
+  shade.addColorStop(0,'rgba(0,0,0,.75)');shade.addColorStop(.64,'rgba(0,0,0,.49)');shade.addColorStop(1,'transparent');
+  shadowCtx.fillStyle=shade;shadowCtx.fillRect(0,0,96,96);
+  const shadow=part(face,'Compass shadow on paper',new THREE.PlaneGeometry(.198,.201),
+    new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(shadowCanvas),transparent:true,depthWrite:false,toneMapped:false}));
+  shadow.renderOrder=1;
+  const captionCanvas=document.createElement('canvas');
+  captionCanvas.width=704;captionCanvas.height=98;
+  const captionMap=new THREE.CanvasTexture(captionCanvas);captionMap.colorSpace=THREE.SRGBColorSpace;captionMap.anisotropy=4;
+  const caption=part(face,'Compass instruction',new THREE.PlaneGeometry(.163,.0227),
+    new THREE.MeshBasicMaterial({map:captionMap,transparent:true,depthWrite:false,toneMapped:false}));
+  caption.position.set(0,-.094,.006);
+  let captionText='';
+  function legend(text){
+    caption.visible=Boolean(text);
+    if(text===captionText)return;
+    captionText=text;
+    const ctx=captionCanvas.getContext('2d');
+    ctx.clearRect(0,0,704,98);
+    ctx.font='italic 60px Baskerville, Georgia, serif';ctx.textAlign='center';ctx.textBaseline='middle';
+    ctx.shadowColor='#0c1d27';ctx.shadowBlur=5;ctx.fillStyle='#e5d6b6';ctx.fillText(text,352,52);
+    captionMap.needsUpdate=true;
+  }
+
+  const card=new THREE.Group();card.name='Fortune card';face.add(card);card.visible=false;
+  const cardWidth=.093,cardHeight=.186,corner=.0028;
+  const shape=new THREE.Shape();
+  const l=-cardWidth*.5,r=-l,b=-cardHeight*.5,t=-b;
+  shape.moveTo(l+corner,b);shape.lineTo(r-corner,b);shape.quadraticCurveTo(r,b,r,b+corner);
+  shape.lineTo(r,t-corner);shape.quadraticCurveTo(r,t,r-corner,t);shape.lineTo(l+corner,t);
+  shape.quadraticCurveTo(l,t,l,t-corner);shape.lineTo(l,b+corner);shape.quadraticCurveTo(l,b,l+corner,b);
+  const edge=part(card,'Gilt card stock',new THREE.ExtrudeGeometry(shape,{depth:.00085,bevelEnabled:false,curveSegments:3}),bronze);
+  edge.position.z=-.00045;
+  const artGeo=new THREE.ShapeGeometry(shape,3),vertices=artGeo.attributes.position,uv=artGeo.attributes.uv;
+  for(let i=0;i<uv.count;i++)uv.setXY(i,vertices.getX(i)/cardWidth+.5,vertices.getY(i)/cardHeight+.5);
+  const painted=new THREE.MeshBasicMaterial({color:0xffffff,toneMapped:false});
+  const cardFront=part(card,'Chinese card face',artGeo,painted);cardFront.position.z=.00055;
+  const backing=new THREE.MeshBasicMaterial({color:0x142732,toneMapped:false});
+  const cardBack=part(card,'Fortune cover on reverse',artGeo,backing);
+  cardBack.rotation.y=halfTurn;cardBack.position.z=-.00058;
+  function bindCover(){
+    return props.prepareFortuneArt().then(img=>{
+      coverFailed=!img;
+      if(!img)return false;
+      coverReady=true;
+      if(backing.map)return true;
+      const texture=new THREE.Texture(img);texture.colorSpace=THREE.SRGBColorSpace;texture.anisotropy=4;texture.needsUpdate=true;
+      backing.map=texture;backing.color.set(0xffffff);backing.needsUpdate=true;
+      return true;
+    });
+  }
+  async function prepareCompass(){
+    const [ok,cover,ribbon]=await Promise.all([reference.prepare(),bindCover(),props.prepareFortuneRibbon()]);
+    textureReady=ok&&ribbon;return Boolean(textureReady&&cover);
+  }
+
+  // At takeoff the card occupies just the undistorted portrait in the printed
+  // film. Its surrounding light stays on the turning leaf as the card lifts.
+  const launch=props.fortuneVersoPoint(.5,.5,new THREE.Vector3());
+  const axisX=props.fortuneVersoPoint(.505,.5,new THREE.Vector3()).sub(launch).normalize();
+  const axisY=new THREE.Vector3(0,0,-1),axisZ=new THREE.Vector3().crossVectors(axisX,axisY).normalize();
+  const launchQ=new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(axisX,axisY,axisZ));
+  const inverseFace=face.quaternion.clone().invert();
+  launch.addScaledVector(axisZ,.0008).sub(face.position).applyQuaternion(inverseFace);
+  launchQ.premultiply(inverseFace);
+  let filmTexture=null,filmAspect=.5,filmOpacity=0;
+  const {stars,uniforms}=skyStars(THREE);root.add(stars);
+  root.traverse(node=>{node.raycast=()=>{};}); // Page navigation still uses the physical leaves.
+  const origin=new THREE.Vector3(),direction=new THREE.Vector3(),localTip=new THREE.Vector3(),localHit=new THREE.Vector3();
+  const inverse=new THREE.Matrix4(),held=new THREE.Matrix4(),tempMatrix=new THREE.Matrix4();
+  const one=new THREE.Vector3(1,1,1),rest=new THREE.Vector3(0,.056,stamp.z+.00085);
+  const cardStart=new THREE.Vector3(),cardStartQ=new THREE.Quaternion(),cardStartScale=new THREE.Vector3();
+  const pickingPoint=new THREE.Vector3(),result={kind:'',point:new THREE.Vector3(),angle:0,near:false};
+  const clamp=THREE.MathUtils.clamp,smooth=t=>THREE.MathUtils.smootherstep(t,0,1);
+  const flightTilt=new THREE.Quaternion(),flightEuler=new THREE.Euler();
+  const fxState={phase:'spinning',id:null,reducedMotion:false,progress:0,angle:0};
+  let visible=false,phase='',skyTime=0,holding=false,returning=-1;
+  let lift=0,preparingAge=0,reducedMotion=false;
+  const throws=new Set();
+  const throwPose=new THREE.Matrix4(),throwAt=new THREE.Vector3(),throwRotation=new THREE.Quaternion();
+  const throwRoll=new THREE.Quaternion(),throwEuler=new THREE.Euler();
+  const throwLocalVelocity=new THREE.Vector3();
+
+
+  function setVisible(value){
+    value=Boolean(value);
+    if(value===visible)return;
+    if(!value)for(const flight of throws)finishThrow(flight);
+    root.visible=visible=value;
+    phase='';lift=0;preparingAge=0;retryVisible=false;fx.reset();props.setFortuneCompassLifted(false);
+    holding=false;returning=-1;card.visible=shadow.visible=false;
+    filmOpacity=0;props.setFortuneFilm(null);
+    if(value){bindCover();dial.visible=false;caption.visible=false;}
+  }
+  function setCard(texture){
+    if(painted.map!==texture){painted.map=texture;painted.needsUpdate=true;}
+  }
+  function setVideo(texture,aspect=.5){
+    filmTexture=texture;
+    if(texture)filmAspect=aspect>0&&Number.isFinite(aspect)?aspect:.5;
+    else props.setFortuneFilm(null);
+  }
+  function applyWorld(object,matrix){
+    object.parent.updateWorldMatrix(true,false);
+    inverse.copy(object.parent.matrixWorld).invert();
+    tempMatrix.multiplyMatrices(inverse,matrix).decompose(object.position,object.quaternion,object.scale);
+    object.updateMatrixWorld();
+  }
+  function settleStart(){
+    cardStart.copy(card.position);cardStartQ.copy(card.quaternion);cardStartScale.copy(card.scale);
+  }
+  function cardMatrix(out){card.updateWorldMatrix(true,false);return out.copy(card.matrixWorld);}
+  function holdCard(matrix){
+    if(!matrix)return releaseCard();
+    if(!visible||phase!=='result'||!painted.map)return;
+    holding=true;returning=-1;held.copy(matrix);applyWorld(card,held);
+  }
+  function finishThrow(flight){
+    if(!throws.delete(flight))return;
+    clearTimeout(flight.expiry);
+    flight.object.removeFromParent();
+    for(const part of flight.object.children){
+      part.material.map=null;
+      part.material.dispose();
+    }
+    // The flight owns its transferred front texture. All geometries and the
+    // common reverse image are still owned by the book and are reused.
+    if(flight.texture!==painted.map&&![...throws].some(other=>other.texture===flight.texture)){
+      flight.texture.dispose();
+    }
+  }
+  function throwCard(worldVelocity){
+    if(!holding||!visible||phase!=='result'||!painted.map||!worldVelocity)return false;
+    const {x,y,z}=worldVelocity,speed=Math.hypot(x,y,z);
+    if(!Number.isFinite(speed)||speed<.001)return false;
+    let room=props.book;
+    while(room.parent)room=room.parent;
+    if(room===props.book)return false;
+
+    const object=card.clone(true);
+    object.name='Thrown Fortune card';object.visible=true;
+    for(const piece of object.children){
+      piece.material=piece.material.clone();
+      piece.material.transparent=true;
+      piece.material.depthWrite=false;
+      piece.raycast=()=>{};
+    }
+    const start=new THREE.Vector3(),rotation=new THREE.Quaternion(),scale=new THREE.Vector3();
+    cardMatrix(throwPose).decompose(start,rotation,scale);
+    room.add(object);applyWorld(object,throwPose);
+    const velocity=new THREE.Vector3(x,y,z).multiplyScalar(Math.min(speed,3.5)/speed);
+    throwLocalVelocity.copy(velocity).applyQuaternion(throwRoll.copy(rotation).invert());
+    const sign=throwLocalVelocity.x<0?-1:1;
+    const duration=2.5;
+    const flight={
+      object,start,rotation,scale,velocity,texture:painted.map,reduced:reducedMotion,
+      spin:sign*(1.25+.65*velocity.length()),duration,born:performance.now(),expiry:0
+    };
+    if(flight.reduced)velocity.multiplyScalar(.36);
+    throws.add(flight);
+    // Detach before returning ownership to the reader: a subsequent draw may
+    // immediately replace the card on the paper while this face is still aloft.
+    holding=false;returning=-1;card.visible=false;setCard(null);
+    flight.expiry=setTimeout(()=>finishThrow(flight),duration*1000);
+    return true;
+  }
+  function updateThrows(now){
+    for(const flight of throws){
+      const t=(now-flight.born)*.001;
+      if(t>=flight.duration){finishThrow(flight);continue;}
+      const travel=-Math.expm1(-1.32*t)/1.32;
+      throwAt.copy(flight.start).addScaledVector(flight.velocity,travel);
+      const flutter=flight.reduced?0:Math.sin(3.0*t)*travel*Math.exp(-.65*t);
+      throwAt.y+=(flight.reduced ? .2 : 1)*(.035*travel-.15*t*t/(1+.24*t));
+      throwEuler.set(.24*flutter,-.34*flutter,flight.spin*travel*(flight.reduced ? .09 : 1),'ZYX');
+      throwRotation.copy(flight.rotation).multiply(throwRoll.setFromEuler(throwEuler));
+      applyWorld(flight.object,throwPose.compose(throwAt,throwRotation,flight.scale));
+      const fadeFrom=flight.reduced ? .15 : .50;
+      const alpha=1-smooth((t/flight.duration-fadeFrom)/(1-fadeFrom));
+      for(const piece of flight.object.children)piece.material.opacity=alpha;
+    }
+  }
+  function releaseCard(){
+    if(!holding)return;
+    holding=false;settleStart();returning=0;
+  }
+  function placeCard(progress){
+    const ease=smooth(progress);
+    card.position.lerpVectors(cardStart,rest,ease);
+    card.position.z+=.012*Math.sin(halfTurn*ease);
+    card.quaternion.copy(cardStartQ).slerp(identity,ease);
+    card.scale.lerpVectors(cardStartScale,one,ease);
+  }
+  const identity=new THREE.Quaternion();
+
+  function flyFromVerso(progress){
+    const t=smooth(progress),arch=Math.sin(halfTurn*t);
+    card.position.lerpVectors(launch,rest,t);
+    card.position.y+=.009*arch;
+    card.position.z+=.063*arch;
+    flightTilt.setFromEuler(flightEuler.set(.11*arch,-.42*arch,.085*arch));
+    card.quaternion.copy(launchQ).slerp(identity,t).multiply(flightTilt);
+    const portraitWidth=Math.min(.260,.338*filmAspect);
+    card.scale.setScalar(THREE.MathUtils.lerp(portraitWidth/cardWidth,1,t));
+  }
+  function update(dt,view){
+    if(!visible)return;
+    const reduced=Boolean(view.reducedMotion);
+    reducedMotion=reduced;
+    if(throws.size)updateThrows(performance.now());
+    dt=clamp(dt,0,.12);
+    skyTime+=dt;uniforms.time.value=reduced?0:skyTime*.83;
+    if(phase!==view.phase){
+      const previous=phase;phase=view.phase;
+      if(previous==='spinning')fx.reset();
+      if(phase==='revealing'){holding=false;returning=-1;}
+    }
+    if(phase==='rising')lift=smooth(view.riseProgress||0);
+    else if(raisedPhases.has(phase))lift=1;
+    else if(phase==='playing')lift=Math.max(0,lift-dt/(reduced ? .08 : .48));
+    else lift=0;
+    dial.visible=textureReady&&coverReady&&lift>.0001;
+    props.setFortuneCompassLifted(dial.visible);
+    shadow.visible=dial.visible;
+    if(dial.visible){
+      const scale=smallScale+(1-smallScale)*lift;
+      dial.scale.setScalar(scale);
+      dial.position.lerpVectors(printCentre,readyCentre,lift);
+      dial.position.z+=.009*Math.sin(halfTurn*lift);
+      shadow.scale.setScalar(scale);shadow.material.opacity=.57-.24*lift;
+      shadow.position.set(dial.position.x+.004*lift,dial.position.y-.008*lift,printCentre.z+.00018);
+      pointerPivot.rotation.z=-restAngle-(view.angle||0);
+      if(phase==='spinning'){
+        fxState.id=view.outcome;fxState.progress=view.spinProgress;fxState.angle=-pointerPivot.rotation.z;
+        fxState.reducedMotion=reduced;fx.update(dt,fxState);
+      }
+    }
+    preparingAge=view.preparingCompass?preparingAge+dt:0;
+    retryVisible=(phase==='cover'||phase==='result')&&!view.preparingCompass&&(view.compassLoadFailed||coverFailed);
+    if(retryVisible)legend('Tap compass to retry');
+    else if(preparingAge>.6)legend('Preparing compass…');
+    else if(phase==='blocked'||phase==='error')legend(phase==='blocked'?'Play film':'Retry');
+    else if(phase==='ready')legend('Turn the needle');
+    else if(phase==='loading')legend('Opening film…');
+    else legend('');
+    caption.position.set(0,-.084,.003);
+    if(filmTexture&&(phase==='playing'||view.holdFinalFrame)){
+      filmOpacity=reduced?1:Math.min(1,filmOpacity+dt/.32);
+      props.setFortuneFilm(filmTexture,filmAspect,smooth(filmOpacity));
+    }else if(phase==='revealing'&&painted.map){
+      filmOpacity=1-Math.min(1,view.landingProgress/.55);
+      props.setFortuneFilm(painted.map,filmAspect,smooth(filmOpacity),true);
+    }else{
+      filmOpacity=0;props.setFortuneFilm(null);
+    }
+    uniforms.strength.value=1-smooth(filmOpacity);
+    stars.visible=filmOpacity<1;
+    card.visible=(phase==='revealing'||phase==='result')&&Boolean(painted.map);
+    if(phase==='revealing')flyFromVerso(reduced?1:view.landingProgress);
+    if(phase==='result'){
+      if(holding)applyWorld(card,held);
+      else if(returning>=0){
+        returning=reduced?1:Math.min(1,returning+dt/.37);placeCard(returning);
+        if(returning>=1){returning=-1;onCardReturned?.();}
+      }else{card.position.copy(rest);card.quaternion.identity();card.scale.copy(one);}
+    }
+  }
+
+  // Input uses the same recto, dial and card transforms as the drawn surfaces.
+  // Near touch is bounded in world space, so a resting wrist cannot select
+  // through a page. A controller ray is still available outside touching reach.
+  function intersectPlane(object,ray,near,slab){
+    object.updateWorldMatrix(true,false);
+    inverse.copy(object.matrixWorld).invert();
+    if(near){
+      localTip.copy(near).applyMatrix4(inverse);
+      if(Math.abs(localTip.z)<slab){localHit.copy(localTip);localHit.z=0;return true;}
+    }
+    if(!ray?.ray)return false;
+    origin.copy(ray.ray.origin).applyMatrix4(inverse);
+    direction.copy(ray.ray.direction).transformDirection(inverse);
+    if(Math.abs(direction.z)<.00001)return false;
+    const distance=-origin.z/direction.z;
+    if(distance<0)return false;
+    localHit.copy(origin).addScaledVector(direction,distance);
+    if(Number.isFinite(ray.far)||ray.near){
+      pickingPoint.copy(localHit).applyMatrix4(object.matrixWorld);
+      const worldDistance=pickingPoint.distanceTo(ray.ray.origin);
+      if(worldDistance<ray.near||worldDistance>ray.far)return false;
+    }
+    return true;
+  }
+  function resultAt(kind,object){
+    result.kind=kind;result.point.copy(localHit).applyMatrix4(object.matrixWorld);return result;
+  }
+  function angleAt(ray,near=null){
+    const nearDial=near&&intersectPlane(dial,null,near,.065)&&Math.hypot(localHit.x,localHit.y)<radius*1.8;
+    if(!nearDial&&!intersectPlane(dial,ray,null,0))return null;
+    if(Math.hypot(localHit.x,localHit.y)<.003)return null;
+    return Math.atan2(localHit.x,localHit.y);
+  }
+  function pickInput(ray,near){
+    if((coverReady||retryVisible)&&(phase==='cover'||phase==='result')&&intersectPlane(face,ray,near,.034)){
+      if(Math.hypot(localHit.x-stamp.x,localHit.y-stamp.y)<.020||
+        (retryVisible&&Math.abs(localHit.x)<.073&&Math.abs(localHit.y+.084)<.011))return resultAt('redraw',face);
+    }
+    if(phase==='result'&&card.visible&&intersectPlane(card,ray,near,.036)&&
+      Math.abs(localHit.x)<cardWidth*.5+.005&&Math.abs(localHit.y)<cardHeight*.5+.004)return resultAt('card',card);
+    if(phase==='error'||phase==='blocked'){
+      if(intersectPlane(face,ray,near,.045)&&Math.abs(localHit.x)<.097&&localHit.y>-.103&&localHit.y<.086)
+        return resultAt('resume',face);
+    }
+    if(!dial.visible||!intersectPlane(dial,ray,near,.060))return null;
+    const distance=Math.hypot(localHit.x,localHit.y);
+    if(phase!=='ready'||distance>radius*1.17)return null;
+    // A wide invisible grip around the shaft includes the hub and both tips.
+    const angle=Math.atan2(localHit.x,localHit.y),relative=angle+pointerPivot.rotation.z;
+    if(distance>.025&&Math.abs(Math.sin(relative)*distance)>.023)return null;
+    result.angle=angle;
+    return resultAt('needle',dial);
+  }
+  function pick(ray,near=null){
+    if(!visible)return null;
+    if(near&&pickInput(null,near)){result.near=true;return result;}
+    if(ray&&pickInput(ray,null)){result.near=false;return result;}
+    return null;
+  }
+  function requestPoint(kind,out){
+    if(!visible)return null;
+    if(kind==='card'&&phase==='result'&&card.visible&&painted.map)return card.localToWorld(out.set(0,0,.001));
+    if(kind==='resume'&&(phase==='blocked'||phase==='error'))return face.localToWorld(out.set(0,-.092,.009));
+    if(kind==='redraw'&&(phase==='cover'||phase==='result'))return face.localToWorld(out.copy(printCentre));
+    if(kind==='needle'&&phase==='ready')return pointerPivot.localToWorld(out.set(0,.052,.005));
+    return null;
+  }
+  return {setVisible,setCard,setVideo,prepareCompass,update,pick,angleAt,requestPoint,cardMatrix,holdCard,releaseCard,throwCard};
+}

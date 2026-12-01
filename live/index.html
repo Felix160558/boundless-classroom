@@ -5,9 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="referrer" content="no-referrer">
   <title>The Common Room · Boundless Classroom</title>
-  <link rel="stylesheet" href="./live.css?v=lounge-craft-88">
+  <link rel="stylesheet" href="./live.css?v=fortune-book-92">
   <link rel="stylesheet" href="./room-pointer.css?v=medieval-lounge-40">
-  <script type="module" src="./live.js?v=lounge-arrival-90"></script>
+  <script type="module" src="./live.js?v=fortune-flight-96"></script>
 </head>
 <body data-station="lounge" data-room-service="https://boundless-shared-classroom.1339089613.workers.dev">
   <div id="room-sky" aria-hidden="true"></div>
@@ -39,10 +39,19 @@
   </header>
 
   <nav id="portrait-gallery" class="portrait-gallery" aria-label="Teacher portraits">
-    <button class="portrait-hotspot" data-teacher="teacher-1" type="button" aria-label="Open first teacher profile"></button>
-    <button class="portrait-hotspot" data-teacher="teacher-2" type="button" aria-label="Open second teacher profile"></button>
-    <button class="portrait-hotspot" data-teacher="teacher-3" type="button" aria-label="Open third teacher profile"></button>
+    <button class="portrait-hotspot" data-teacher="teacher-1" type="button" aria-label="Open the classroom book from the first portrait"></button>
+    <button class="portrait-hotspot" data-teacher="teacher-2" type="button" aria-label="Open the classroom book from the second portrait"></button>
+    <button class="portrait-hotspot" data-teacher="teacher-3" type="button" aria-label="Open the classroom book from the third portrait"></button>
   </nav>
+  <nav id="book-page" aria-label="Classroom book, page 1 of 3" hidden>
+    <button type="button" data-page="create">Create Room</button>
+    <button type="button" data-page="reserve">Reserve a Time</button>
+    <button type="button" data-page="join">Join by Code</button>
+    <button type="button" data-page="previous" hidden>Previous page</button>
+    <button type="button" data-page="next">Next page</button>
+    <button type="button" data-page="return">Return Book</button>
+  </nav>
+  <button type="button" id="fortune-key" hidden>Raise the compass</button>
   <main>
     <section id="lobby" class="lounge" aria-labelledby="lounge-title">
       <div class="arrival">
