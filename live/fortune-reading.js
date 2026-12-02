@@ -1,8 +1,20 @@
 import {drawFortune,createFortunePlayback} from './fortune-media.js?v=fortune-book-92';
-import {createFortuneSpread} from './fortune-spread.js?v=fortune-flight-96';
+import {createFortuneSpread} from './fortune-spread.js?v=fortune-astral-97';
 import {createFortuneSound} from './fortune-sound.js?v=fortune-sound-94';
 
-const riseDuration=.66,spinDuration=1.9,landingDuration=1.04;
+const riseDuration=.66,landingDuration=1.04,fullTurn=2*Math.PI;
+
+// Integrate the needle's speed: a short pickup at the fingertip, a
+// free-running middle, then a long coast with zero speed at the bearing.
+function integratedSmoothstep(u){return u*u*u*(1-.5*u);}
+function needleProgress(t){
+  const pickup=.10,brake=.32;
+  const total=(brake+1-pickup)/2;
+  if(t<pickup)return pickup*integratedSmoothstep(t/pickup)/total;
+  if(t<=brake)return (t-pickup/2)/total;
+  const u=(t-brake)/(1-brake);
+  return (brake-pickup/2+(1-brake)*(u-integratedSmoothstep(u)))/total;
+}
 
 // This reader belongs to the lounge visit. Closing the book, turning a page
 // or changing input mode hides it without rolling another card.
@@ -11,7 +23,7 @@ export function createFortuneReading(THREE,props,requestFrame) {
   let art=null,player=null,filmTexture=null,visible=false,phase='cover';
   let pending=null,saved=null,face=null,held=null;
   let preparing=null,compassLoadFailed=false;
-  let angle=0,spinFrom=0,spinRate=0,age=0;
+  let angle=0,age=0;
   const state={phase,angle,outcome:null,riseProgress:0,spinProgress:0,landingProgress:0,
     reducedMotion:false,aspect:1,fov:55,immersive:false,viewerPosition:null,viewerQuaternion:null,
     preparingCompass:false,compassLoadFailed:false,holdFinalFrame:false};
@@ -140,9 +152,17 @@ export function createFortuneReading(THREE,props,requestFrame) {
   function spin(speed){
     if(!visible||phase!=='ready'||pending)return;
     const result=drawFortune();
-    const round={result,face:null,fetching:false,faceError:false,ended:false,omenPlayed:false};
+    const direction=Math.sign(speed)||1;
+    const strength=THREE.MathUtils.clamp((Math.abs(speed)-2)/9,0,1);
+    const turns=4+Math.round(strength*2);
+    // A uniform offset gives every bearing equal weight from any grab angle.
+    // It is independent of the card draw and is sampled only once on release.
+    const bearingOffset=Math.random()*fullTurn;
+    const travel=direction*(turns*fullTurn+bearingOffset);
+    const shortTravel=direction*(bearingOffset>Math.PI?bearingOffset-fullTurn:bearingOffset);
+    const motion={from:angle,travel,shortTravel,duration:2.35+.29*strength,reduced:state.reducedMotion};
+    const round={result,motion,face:null,fetching:false,faceError:false,ended:false,omenPlayed:false};
     pending=round;
-    spinFrom=angle;spinRate=speed;
     change('spinning');
     sound.flick(Math.abs(speed));
     player.prepare(result);
@@ -280,26 +300,29 @@ export function createFortuneReading(THREE,props,requestFrame) {
     if(!visible)return;
     age+=dt;
     const riseTime=view.reducedMotion ? .08 : riseDuration;
-    const coastTime=view.reducedMotion ? .24 : spinDuration;
     const landingTime=view.reducedMotion ? .10 : landingDuration;
+    let spinProgress=0;
     if(phase==='rising'&&age>=riseTime)change('ready');
     if(phase==='spinning'){
+      const motion=pending.motion;
+      const coastTime=motion.reduced ? .34 : motion.duration;
+      const settleTime=motion.reduced ? .12 : .31;
       const t=Math.min(age/coastTime,1);
-      // Integrate a decelerating angular velocity from the release pose. Both
-      // the pointer and the outcome effects use this clock, at either refresh rate.
-      angle=spinFrom+spinRate*coastTime*(1-Math.pow(1-t,3))/3;
-      if(t>=.60&&t<1&&!pending.omenPlayed){
+      const travel=motion.reduced?motion.shortTravel:motion.travel;
+      angle=motion.from+travel*(motion.reduced?THREE.MathUtils.smoothstep(t,0,1):needleProgress(t));
+      spinProgress=Math.min(age/(coastTime+settleTime),1);
+      if(spinProgress>=.60&&!pending.omenPlayed){
         pending.omenPlayed=true;
-        sound.omen(pending.result.id,Math.max(0,(1-t)*coastTime-.025));
+        sound.omen(pending.result.id,Math.max(0,coastTime+settleTime-age-.025));
       }
-      if(t>=1)startFilm();
+      if(spinProgress>=1)startFilm();
     }else if(phase==='revealing'&&(view.reducedMotion||age>=landingTime)){
       change('result');sound.land();
     }
     state.phase=phase;state.angle=angle;state.outcome=pending?.result.id??null;
     state.holdFinalFrame=Boolean(pending?.ended);
     state.preparingCompass=Boolean(preparing);state.compassLoadFailed=compassLoadFailed;
-    state.spinProgress=phase==='spinning'?Math.min(1,age/coastTime):0;
+    state.spinProgress=phase==='spinning'?spinProgress:0;
     state.riseProgress=phase==='rising'?Math.min(1,age/riseTime):0;
     state.landingProgress=phase==='revealing'?Math.min(1,age/landingTime):0;
     state.reducedMotion=view.reducedMotion;state.aspect=view.aspect;state.fov=view.fov;
@@ -317,7 +340,7 @@ export function createFortuneReading(THREE,props,requestFrame) {
     if(preparing)return 'Preparing compass…';
     if(compassLoadFailed)return 'Retry compass';
     switch(phase){
-      case 'cover':return 'Raise the compass';
+      case 'cover':return 'Raise the compass from the star eye';
       case 'ready':return 'Turn the compass needle to draw';
       case 'result':return 'Raise the compass to draw again';
       case 'blocked':return 'Play film';

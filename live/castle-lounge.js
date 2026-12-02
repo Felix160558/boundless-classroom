@@ -1,5 +1,5 @@
 import * as THREE from '../three.module.min.js';
-import {createLoungeTableProps} from './lounge-table-props.js?v=fortune-leaf-95';
+import {createLoungeTableProps} from './lounge-table-props.js?v=fortune-starlight-98';
 import {createMedievalHearth} from './medieval-hearth.js?v=hearth-window-89';
 
 // A quiet, fully modelled room. The origin is the visitor's standing eye point.

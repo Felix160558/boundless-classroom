@@ -1,4 +1,4 @@
-import {createReferenceCompass} from './fortune-reference-compass.js?v=fortune-compass-93';
+import {createReferenceCompass} from './fortune-reference-compass.js?v=fortune-astral-97';
 import {createCompassEffects} from './fortune-compass-effects.js?v=fortune-compass-93';
 
 // The spread and its input move with the book. A thrown card travels in room space.
@@ -37,14 +37,14 @@ export function createFortuneSpread(THREE,props,onCardReturned){
   }
   const reference=createReferenceCompass(THREE);
   const {dial,pointerPivot,radius,restAngle}=reference;
-  let textureReady=false,coverReady=false,coverFailed=false,retryVisible=false;
+  let textureReady=false,retryVisible=false;
   reference.ready.then(ok=>{textureReady=ok;});
   face.add(dial);
   const fx=createCompassEffects(THREE,dial);
   const stamp=props.fortuneCompass;
-  const readyCentre=new THREE.Vector3(0,.030,.034);
+  const readyCentre=new THREE.Vector3(stamp.x,.022,.046);
   const printCentre=new THREE.Vector3(stamp.x,stamp.y,stamp.z+.00024);
-  const smallScale=stamp.radius/radius;
+  const smallScale=stamp.radius/radius,raisedScale=.092/radius;
   const shadowCanvas=document.createElement('canvas');shadowCanvas.width=shadowCanvas.height=96;
   const shadowCtx=shadowCanvas.getContext('2d');
   const shade=shadowCtx.createRadialGradient(48,48,5,48,48,47);
@@ -53,6 +53,30 @@ export function createFortuneSpread(THREE,props,onCardReturned){
   const shadow=part(face,'Compass shadow on paper',new THREE.PlaneGeometry(.198,.201),
     new THREE.MeshBasicMaterial({map:new THREE.CanvasTexture(shadowCanvas),transparent:true,depthWrite:false,toneMapped:false}));
   shadow.renderOrder=1;
+  // Light from the star stays on the paper beneath the front lip, providing a
+  // second depth cue as the viewer looks around the solid brass case in VR.
+  const haloMaterial=new THREE.ShaderMaterial({
+    uniforms:{strength:{value:0}},
+    transparent:true,depthWrite:false,toneMapped:false,blending:THREE.AdditiveBlending,
+    vertexShader:`varying vec2 paperUv;
+      void main(){paperUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+    fragmentShader:`varying vec2 paperUv;uniform float strength;
+      void main(){
+        vec2 p=(paperUv-.5)*2.;float r=length(p);
+        float a=atan(p.y,p.x);
+        float ring=abs(r-.69-.018*sin(a*3.+.9));
+        float glint=.26+.74*pow(.5+.5*cos(a*2.+.85),2.);
+        float hot=exp(-ring*76.)*glint;
+        float veil=exp(-ring*14.)*(.23+.10*sin(a+1.));
+        float ripple=exp(-abs(r-.81-.024*cos(2.*a))*83.)*.11;
+        float ink=(hot+.48*veil+ripple)*(1.-smoothstep(.85,1.,r));
+        if(ink<.005)discard;
+        gl_FragColor=vec4(mix(vec3(.56,.32,.60),vec3(1.,.64,.27),.45+glint*.55),strength*ink);
+        #include <colorspace_fragment>
+      }`
+  });
+  const halo=part(face,'Starlight beneath the compass',new THREE.PlaneGeometry(.224,.045),haloMaterial);
+  halo.renderOrder=2;
   const captionCanvas=document.createElement('canvas');
   captionCanvas.width=704;captionCanvas.height=98;
   const captionMap=new THREE.CanvasTexture(captionCanvas);captionMap.colorSpace=THREE.SRGBColorSpace;captionMap.anisotropy=4;
@@ -89,18 +113,14 @@ export function createFortuneSpread(THREE,props,onCardReturned){
   cardBack.rotation.y=halfTurn;cardBack.position.z=-.00058;
   function bindCover(){
     return props.prepareFortuneArt().then(img=>{
-      coverFailed=!img;
-      if(!img)return false;
-      coverReady=true;
-      if(backing.map)return true;
+      if(!img||backing.map)return;
       const texture=new THREE.Texture(img);texture.colorSpace=THREE.SRGBColorSpace;texture.anisotropy=4;texture.needsUpdate=true;
       backing.map=texture;backing.color.set(0xffffff);backing.needsUpdate=true;
-      return true;
     });
   }
   async function prepareCompass(){
-    const [ok,cover,ribbon]=await Promise.all([reference.prepare(),bindCover(),props.prepareFortuneRibbon()]);
-    textureReady=ok&&ribbon;return Boolean(textureReady&&cover);
+    textureReady=await reference.prepare();
+    return textureReady;
   }
 
   // At takeoff the card occupies just the undistorted portrait in the printed
@@ -117,7 +137,9 @@ export function createFortuneSpread(THREE,props,onCardReturned){
   root.traverse(node=>{node.raycast=()=>{};}); // Page navigation still uses the physical leaves.
   const origin=new THREE.Vector3(),direction=new THREE.Vector3(),localTip=new THREE.Vector3(),localHit=new THREE.Vector3();
   const inverse=new THREE.Matrix4(),held=new THREE.Matrix4(),tempMatrix=new THREE.Matrix4();
-  const one=new THREE.Vector3(1,1,1),rest=new THREE.Vector3(0,.056,stamp.z+.00085);
+  // Both the landed card and the painted eye must remain reachable on the
+  // same page. Its lower edge sits above the printed navigation.
+  const one=new THREE.Vector3(1,1,1),rest=new THREE.Vector3(-.061,.007,stamp.z+.0016);
   const cardStart=new THREE.Vector3(),cardStartQ=new THREE.Quaternion(),cardStartScale=new THREE.Vector3();
   const pickingPoint=new THREE.Vector3(),result={kind:'',point:new THREE.Vector3(),angle:0,near:false};
   const clamp=THREE.MathUtils.clamp,smooth=t=>THREE.MathUtils.smootherstep(t,0,1);
@@ -136,10 +158,10 @@ export function createFortuneSpread(THREE,props,onCardReturned){
     if(value===visible)return;
     if(!value)for(const flight of throws)finishThrow(flight);
     root.visible=visible=value;
-    phase='';lift=0;preparingAge=0;retryVisible=false;fx.reset();props.setFortuneCompassLifted(false);
-    holding=false;returning=-1;card.visible=shadow.visible=false;
+    phase='';lift=0;preparingAge=0;retryVisible=false;fx.reset();
+    holding=false;returning=-1;card.visible=shadow.visible=halo.visible=false;
     filmOpacity=0;props.setFortuneFilm(null);
-    if(value){bindCover();dial.visible=false;caption.visible=false;}
+    if(value){void bindCover();dial.visible=false;caption.visible=false;}
   }
   function setCard(texture){
     if(painted.map!==texture){painted.map=texture;painted.needsUpdate=true;}
@@ -268,16 +290,19 @@ export function createFortuneSpread(THREE,props,onCardReturned){
     else if(raisedPhases.has(phase))lift=1;
     else if(phase==='playing')lift=Math.max(0,lift-dt/(reduced ? .08 : .48));
     else lift=0;
-    dial.visible=textureReady&&coverReady&&lift>.0001;
-    props.setFortuneCompassLifted(dial.visible);
-    shadow.visible=dial.visible;
+    dial.visible=textureReady&&lift>.0001;
+    shadow.visible=halo.visible=dial.visible;
     if(dial.visible){
-      const scale=smallScale+(1-smallScale)*lift;
+      const scale=smallScale+(raisedScale-smallScale)*lift;
       dial.scale.setScalar(scale);
       dial.position.lerpVectors(printCentre,readyCentre,lift);
       dial.position.z+=.009*Math.sin(halfTurn*lift);
-      shadow.scale.setScalar(scale);shadow.material.opacity=.57-.24*lift;
-      shadow.position.set(dial.position.x+.004*lift,dial.position.y-.008*lift,printCentre.z+.00018);
+      dial.rotation.x=-.34*lift;
+      shadow.scale.setScalar(scale);shadow.material.opacity=.64-.17*lift;
+      shadow.position.set(dial.position.x+.003*lift,dial.position.y-.015*lift,printCentre.z+.001);
+      halo.scale.setScalar(scale/raisedScale);
+      halo.position.set(dial.position.x,dial.position.y-.077*lift,printCentre.z+.0013);
+      haloMaterial.uniforms.strength.value=.79*lift*lift;
       pointerPivot.rotation.z=-restAngle-(view.angle||0);
       if(phase==='spinning'){
         fxState.id=view.outcome;fxState.progress=view.spinProgress;fxState.angle=-pointerPivot.rotation.z;
@@ -285,14 +310,14 @@ export function createFortuneSpread(THREE,props,onCardReturned){
       }
     }
     preparingAge=view.preparingCompass?preparingAge+dt:0;
-    retryVisible=(phase==='cover'||phase==='result')&&!view.preparingCompass&&(view.compassLoadFailed||coverFailed);
-    if(retryVisible)legend('Tap compass to retry');
+    retryVisible=(phase==='cover'||phase==='result')&&!view.preparingCompass&&view.compassLoadFailed;
+    if(retryVisible)legend('Tap the eye to retry');
     else if(preparingAge>.6)legend('Preparing compass…');
     else if(phase==='blocked'||phase==='error')legend(phase==='blocked'?'Play film':'Retry');
     else if(phase==='ready')legend('Turn the needle');
     else if(phase==='loading')legend('Opening film…');
     else legend('');
-    caption.position.set(0,-.084,.003);
+    caption.position.set(stamp.x,-.093,.003);
     if(filmTexture&&(phase==='playing'||view.holdFinalFrame)){
       filmOpacity=reduced?1:Math.min(1,filmOpacity+dt/.32);
       props.setFortuneFilm(filmTexture,filmAspect,smooth(filmOpacity));
@@ -349,12 +374,14 @@ export function createFortuneSpread(THREE,props,onCardReturned){
     return Math.atan2(localHit.x,localHit.y);
   }
   function pickInput(ray,near){
-    if((coverReady||retryVisible)&&(phase==='cover'||phase==='result')&&intersectPlane(face,ray,near,.034)){
-      if(Math.hypot(localHit.x-stamp.x,localHit.y-stamp.y)<.020||
-        (retryVisible&&Math.abs(localHit.x)<.073&&Math.abs(localHit.y+.084)<.011))return resultAt('redraw',face);
-    }
     if(phase==='result'&&card.visible&&intersectPlane(card,ray,near,.036)&&
       Math.abs(localHit.x)<cardWidth*.5+.005&&Math.abs(localHit.y)<cardHeight*.5+.004)return resultAt('card',card);
+    if((phase==='cover'||phase==='result')&&intersectPlane(face,ray,near,.034)){
+      // The whole painted iris responds, including with direct fingertip input.
+      const x=(localHit.x-stamp.x)/.045,y=(localHit.y-stamp.y)/.039;
+      if(x*x+y*y<=1||(retryVisible&&Math.abs(localHit.x-caption.position.x)<.073&&
+        Math.abs(localHit.y-caption.position.y)<.012))return resultAt('redraw',face);
+    }
     if(phase==='error'||phase==='blocked'){
       if(intersectPlane(face,ray,near,.045)&&Math.abs(localHit.x)<.097&&localHit.y>-.103&&localHit.y<.086)
         return resultAt('resume',face);

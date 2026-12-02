@@ -41,7 +41,14 @@ export function createLoungeTableProps(THREE, table, surfaceY) {
   const previous={id:'previous',left:46,right:166,top:675,bottom:777};
   const back={id:'return',label:'Return Book',left:177,right:463,top:675,bottom:777};
   const next={id:'next',left:474,right:594,top:675,bottom:777};
-  const pageRows=[[...entries,back,next],[previous,back,next],[previous,back]];
+  // These targets follow the arrows and title already printed in the star atlas.
+  // Desktop focus, controller rays and direct touch all use these same bounds.
+  const fortuneNav=[
+    {...previous,left:93,right:182,top:674,bottom:763},
+    {...back,left:224,right:452,top:674,bottom:763},
+    {...next,left:499,right:586,top:667,bottom:756}
+  ];
+  const pageRows=[[...entries,back,next],fortuneNav,[previous,back]];
   // A shallow four-facet foil stamp. The relief map uses this same die.
   function star(ctx,relief=false) {
     const shades=relief?['#bbbbbb','#a3a3a3','#969696','#848484']:['#b19865','#dec698','#b9a477','#90794e'];
@@ -70,11 +77,11 @@ export function createLoungeTableProps(THREE, table, surfaceY) {
     for(const row of pageRows[page-1]) {
       const mid=(row.top+row.bottom)/2;
       ctx.lineCap='round';
-      if(row===back){
+      if(row.id==='return'){
         ctx.textAlign='center';ctx.fillStyle=dark?'#c4bda9':'#615744';ctx.font='italic 34px Georgia, serif';
         ctx.fillText(row.label,(row.left+row.right)/2,mid);ctx.textAlign='left';
-      }else if(row===previous||row===next){
-        const cx=(row.left+row.right)/2,d=row===previous?-18:18;
+      }else if(row.id==='previous'||row.id==='next'){
+        const cx=(row.left+row.right)/2,d=row.id==='previous'?-18:18;
         ctx.strokeStyle=dark?'#d1b98c':'#756748';ctx.lineWidth=3.1;arrow(ctx,cx-d,cx+d,mid);
       }else{
         ctx.strokeStyle='#b8aa8d';ctx.lineWidth=1.5;
@@ -106,65 +113,45 @@ export function createLoungeTableProps(THREE, table, surfaceY) {
     ctx.restore();
   }
   const fortuneFolder=new URL('./fortune-media/',import.meta.url);
-  const coverLayout={left:112,top:0,width:416,height:832};
-  // Coordinates in the supplied 887 × 1774 cover, measured at the needle's bearing.
-  const printed={cx:448,cy:1215,r:57,width:887,height:1774};
-  const paperX=(coverLayout.left+coverLayout.width*printed.cx/printed.width)/pageWidth*leafWidth;
+  // Coordinates in the unwrapped recto, measured from its top-left corner.
+  const eye={u:.5395,v:.5132};
+  const paperX=eye.u*leafWidth;
   const bearing={
-    x:paperX-leafWidth/2,
-    y:(.5-(coverLayout.top+coverLayout.height*printed.cy/printed.height)/pageHeight)*leafDepth,
-    z:leafTop-paperDip(paperX)+.00038-.024,
-    radius:coverLayout.width*printed.r/printed.width/pageWidth*leafWidth
+    x:paperX-leafWidth/2,y:(.5-eye.v)*leafDepth,
+    z:leafTop-paperDip(paperX)+.00038-.024,radius:.013
   };
-  let coverImage=null,skyImage=null,coverTask=null,skyTask=null,compassLifted=false;
-  let ribbonImage=null,ribbonTask=null;
-  // A small restored sample of the supplied engraving fits the compass footprint
-  // exactly. All silver, folds and lettering outside this patch remain the cover.
-  function prepareFortuneRibbon(){
-    if(typeof Image==='undefined')return Promise.resolve(false);
-    if(!ribbonTask)ribbonTask=new Promise(resolve=>{
-      const image=new Image();
-      image.onload=()=>{ribbonImage=image;resolve(true);};
-      image.onerror=()=>{ribbonTask=null;resolve(false);};
-      image.src=new URL('compass-ribbon.webp',fortuneFolder).href;
-    });
-    return ribbonTask;
-  }
-  function paintFortune(ctx,recto) {
-    const w=pageWidth,h=pageHeight;
-    const ink=ctx.createLinearGradient(0,0,w,h);
-    ink.addColorStop(0,'#102731');ink.addColorStop(.52,'#10212f');ink.addColorStop(1,'#0b1724');
-    ctx.fillStyle=ink;ctx.fillRect(0,0,w,h);
-    if(!recto&&skyImage){
-      // A section of the original painted sky fills the leaf edge to edge.
-      const crop=skyImage.width*h/w;
-      ctx.drawImage(skyImage,0,(skyImage.height-crop)*.31,skyImage.width,crop,0,0,w,h);
-    }else if(recto&&coverImage){
-      const c=coverLayout;
-      // The painting keeps its original 1:2 proportions. At the two sides its
-      // own painted grain continues into the wider folio, all the way to the cut edge.
-      const margin=c.left,edgeWidth=100; // stay entirely outside the original title lettering
-      ctx.save();ctx.translate(c.left,0);ctx.scale(-1,1);
-      ctx.drawImage(coverImage,0,0,edgeWidth,printed.height,0,0,margin+.5,h);ctx.restore();
-      ctx.save();ctx.translate(w,0);ctx.scale(-1,1);
-      ctx.drawImage(coverImage,printed.width-edgeWidth,0,edgeWidth,printed.height,0,0,margin+.5,h);ctx.restore();
-      ctx.drawImage(coverImage,c.left,c.top,c.width,c.height);
-      if(compassLifted&&ribbonImage){
-        const sx=c.width/printed.width,sy=c.height/printed.height;
-        ctx.drawImage(ribbonImage,c.left+364*sx,c.top+1132*sy,168*sx,172*sy);
-      }
+  const printedPages=new Set();
+  const paintings=new Map();
+  function loadPainting(name){
+    if(typeof Image==='undefined')return Promise.resolve(null);
+    if(!paintings.has(name)){
+      const task=new Promise(resolve=>{
+        const image=new Image();
+        image.onload=()=>resolve(image);
+        image.onerror=()=>{paintings.delete(name);resolve(null);};
+        image.src=new URL(name,fortuneFolder).href;
+      });
+      paintings.set(name,task);
     }
-    const seam=ctx.createLinearGradient(0,0,w,0);
-    seam.addColorStop(0,recto?'rgba(1,7,12,.43)':'rgba(0,0,0,0)');
-    seam.addColorStop(.1,'rgba(0,0,0,0)');seam.addColorStop(.88,'rgba(0,0,0,0)');
-    seam.addColorStop(1,recto?'rgba(0,0,0,0)':'rgba(1,7,12,.45)');
-    ctx.fillStyle=seam;ctx.fillRect(0,0,w,h);
-    if(recto)printPage(ctx,2);
+    return paintings.get(name);
+  }
+  // The card keeps the original portrait cover on its reverse.
+  function prepareFortuneArt(){return loadPainting('cover.png');}
+  function paintFortunePlaceholder(ctx,recto){
+    const ink=ctx.createLinearGradient(0,0,pageWidth,pageHeight);
+    ink.addColorStop(0,'#091323');ink.addColorStop(.54,'#182c48');ink.addColorStop(1,'#0b1529');
+    ctx.fillStyle=ink;ctx.fillRect(0,0,pageWidth,pageHeight);
+    if(recto){
+      const x=pageWidth*eye.u,y=pageHeight*eye.v;
+      const glow=ctx.createRadialGradient(x,y,1,x,y,55);
+      glow.addColorStop(0,'#fff0cf');glow.addColorStop(.12,'#e1ad76');
+      glow.addColorStop(.45,'rgba(185,134,99,.30)');glow.addColorStop(1,'rgba(185,134,99,0)');
+      ctx.fillStyle=glow;ctx.fillRect(x-55,y-55,110,110);
+      printPage(ctx,2);
+    }
   }
   function pageMap(page) {
-    if(page===-2||page===2)return canvasMap(960,1248,ctx=>{
-      ctx.save();ctx.scale(1.5,1.5);paintFortune(ctx,page===2);ctx.restore();
-    });
+    if(page===-2||page===2)return canvasMap(pageWidth,pageHeight,ctx=>paintFortunePlaceholder(ctx,page===2));
     const left=page<=0,scale=page===1?1.5:page===-1?1:.75;
     return canvasMap(pageWidth*scale,pageHeight*scale,ctx=>{
       const w=pageWidth,h=pageHeight;
@@ -221,6 +208,16 @@ export function createLoungeTableProps(THREE, table, surfaceY) {
   const leftPrint=material('#ffffff',{map:pageMap(-1),roughness:.94});
   const verso=material('#ffffff',{map:pageMap(0),roughness:.94});
   const skyPrint=material('#ffffff',{map:pageMap(-2),roughness:.93});
+  // The attached painting already contains its paper lighting. Keep a little
+  // of the room's shading as it turns. Work in linear RGB before sRGB output.
+  const starInk=`
+    const vec3 lumaWeights = vec3(.2126,.7152,.0722);
+    float inkLuma = dot(diffuseColor.rgb,lumaWeights);
+    float shade = clamp(dot(outgoingLight,lumaWeights)/max(inkLuma,.002),.52,1.24);
+    float shadow = 1.0-smoothstep(.01,.24,inkLuma);
+    vec3 pigment = diffuseColor.rgb*(1.0+.23*shadow);
+    pigment += vec3(.0021,.0039,.0080)*shadow*shadow;
+    outgoingLight = pigment*mix(1.0,shade,.13);`;
   // The original frame occupies its native aspect on the verso itself. The
   // narrow strips outside it carry light from its edges as the paper bends.
   const filmInk={
@@ -252,7 +249,7 @@ export function createLoungeTableProps(THREE, table, surfaceY) {
     // needs an explicit transfer in the shader, as in Three's map_fragment.
     filmInk.fortuneDecodeVideo.value=Boolean(texture.isVideoTexture&&texture.colorSpace===THREE.SRGBColorSpace);
   }
-  skyPrint.customProgramCacheKey=()=>'fortune-wash-on-verso-v1';
+  skyPrint.customProgramCacheKey=()=>'fortune-starlight-and-film-v3';
   skyPrint.onBeforeCompile=shader=>{
     Object.assign(shader.uniforms,filmInk);
     shader.fragmentShader=shader.fragmentShader.replace('#include <map_pars_fragment>',`
@@ -285,6 +282,7 @@ export function createLoungeTableProps(THREE, table, surfaceY) {
         return wash;
       }`);
     shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>',`
+      ${starInk}
       if (fortuneStrength > 0.0) {
         // The verso geometry already orients its UVs as read, from fore-edge
         // to gutter and from foot to head. Turning the leaf moves the ink with it.
@@ -314,35 +312,60 @@ export function createLoungeTableProps(THREE, table, surfaceY) {
           printColor *= mix(vec3(1.0),clamp(incident,vec3(.22),vec3(1.65)),.23);
           printColor *= 1.0-.16*smoothstep(.87,1.0,vMapUv.x);
           printColor *= 1.0-.09*distanceIntoMargin;
+          // Preserve the existing film grade on render targets that use it.
+          // The reference ink and the film can now dissolve on the same leaf.
+          #ifdef TONE_MAPPING
+            printColor = toneMapping(printColor);
+          #endif
           outgoingLight = mix(outgoingLight,printColor,fortuneStrength);
         }
       }
       #include <opaque_fragment>`);
+    shader.fragmentShader=shader.fragmentShader.replace('#include <tonemapping_fragment>','');
   };
   const prints=[1,2,3].map(page=>material('#ffffff',{map:pageMap(page),roughness:.92,
     ...(page===1?{bumpMap:relief,bumpScale:.00070}:{})}));
-  function refreshFortunePage(recto){
-    const map=recto?prints[1].map:skyPrint.map;
-    const ctx=map.image.getContext('2d');
-    ctx.save();ctx.scale(1.5,1.5);paintFortune(ctx,recto);ctx.restore();map.needsUpdate=true;
+  prints[1].toneMapped=false;
+  prints[1].customProgramCacheKey=()=>'fortune-starlight-ink-v2';
+  prints[1].onBeforeCompile=shader=>{
+    shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>',starInk+'\n#include <opaque_fragment>');
+  };
+  function applyFortunePrint(side,image){
+    const finish=side==='recto'?prints[1]:skyPrint;
+    const placeholder=finish.map;
+    // Upload the rectified source directly. Mip levels and grazing-angle
+    // sampling retain narrow lines as the reader tilts the page in stereo.
+    const map=new THREE.Texture(image);
+    map.colorSpace=THREE.SRGBColorSpace;
+    map.minFilter=THREE.LinearMipmapLinearFilter;
+    map.magFilter=THREE.LinearFilter;
+    map.anisotropy=16; // WebGL clamps this to the headset's supported maximum.
+    map.needsUpdate=true;
+    finish.map=map;
+    if(filmInk.fortuneFrame.value===placeholder)filmInk.fortuneFrame.value=map;
+    placeholder.dispose();
+    printedPages.add(side);
     table.parent?.userData.requestRender?.();
   }
-  function loadPainting(name,recto){
-    return new Promise((resolve,reject)=>{
-      const image=new Image();
-      image.onload=()=>{
-        if(recto)coverImage=image;else skyImage=image;
-        refreshFortunePage(recto);resolve(image);
+  let spreadTask=null;
+  function prepareFortuneSpreadArt(){
+    if(!spreadTask){
+      const paint=async (side,name)=>{
+        if(printedPages.has(side))return true;
+        const image=await loadPainting(name);
+        if(!image)return false;
+        applyFortunePrint(side,image);
+        return true;
       };
-      image.onerror=()=>reject(new Error('Could not load '+name));
-      image.src=new URL(name,fortuneFolder).href;
-    });
-  }
-  function prepareFortuneArt(){
-    if(typeof Image==='undefined')return Promise.resolve(null);
-    if(!coverTask)coverTask=loadPainting('cover.png',true).catch(()=>{coverTask=null;return null;});
-    if(!skyTask)skyTask=loadPainting('sky.jpg',false).catch(()=>{skyTask=null;});
-    return coverTask;
+      spreadTask=Promise.all([
+        paint('verso','fortune-starlight-verso.webp'),
+        paint('recto','fortune-starlight-recto.webp')
+      ]).then(([left,right])=>{
+        if(!left||!right)spreadTask=null;
+        return left&&right;
+      });
+    }
+    return spreadTask;
   }
 
   function layerColumns(width,corner){
@@ -511,6 +534,7 @@ export function createLoungeTableProps(THREE, table, surfaceY) {
       leaves.forEach((leaf,i)=>{closing[i]=leaf.fraction;});
     }else{
       leaves.forEach(leaf=>leaf.pose(0));
+      void prepareFortuneSpreadArt();
     }
     page=1;turn=null;
   }
@@ -519,16 +543,12 @@ export function createLoungeTableProps(THREE, table, surfaceY) {
     const to=page+direction;
     if(to<1||to>3)return false;
     if(page===2)setFortuneFilm(null);
-    if(to===2){void prepareFortuneArt();void prepareFortuneRibbon();}
+    if(to===2)void prepareFortuneSpreadArt();
     turn={to,forward:direction>0,leaf:leaves[Math.min(page,to)-1],elapsed:0};
     return true;
   }
   return {
-    book,cup,prepareFortuneArt,prepareFortuneRibbon,setFortuneFilm,fortuneCompass:bearing,
-    setFortuneCompassLifted(value){
-      if(value===compassLifted)return;
-      compassLifted=value;refreshFortunePage(true);
-    },
+    book,cup,prepareFortuneArt,prepareFortuneSpreadArt,setFortuneFilm,fortuneCompass:bearing,
     // Sample the settled sky face of the first turned sheet in book space.
     // Its fore-edge and gutter retain the real binding curvature under the film.
     fortuneVersoPoint(u,v,out){
