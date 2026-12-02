@@ -1,5 +1,5 @@
 import * as THREE from '../three.module.min.js';
-import {createMoleculeStage} from '../molecule-lesson.js?v=reservation-room-36';
+import {createMoleculeStage} from '../molecule-lesson.js?v=chemboard-library-103';
 import {seatPose,SHARED_SEATS,SHARED_FLOOR,FURNITURE_INSET} from './shared-seating.js?v=trio-classroom-50';
 import {createClassroomChair} from './classroom-chair.js?v=student-avatar-49';
 

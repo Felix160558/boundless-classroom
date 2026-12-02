@@ -1,4 +1,4 @@
-import { MOLECULE_CATALOG } from '../molecule-catalog.js?v=quiet-shape-31';
+import { MOLECULE_CATALOG } from '../molecule-catalog.js?v=chemboard-library-103';
 
 function boardAspect(aspect) { return Number.isFinite(aspect) && aspect > 0 ? aspect : 2; }
 const xy = (point, aspect) => [(point.x ?? point[0]) * aspect, point.y ?? point[1]];
@@ -77,21 +77,29 @@ export function strokesAtEraser(points, strokes, aspect=2, radius=.022) {
   return hits;
 }
 
-function key(text) { return String(text ?? '').normalize('NFKC').replace(/[−–—]/g,'-').replace(/\s+/g,'').toUpperCase(); }
+function key(text) { return String(text ?? '').normalize('NFKC').replace(/[−–—]/g,'-').replace(/≡/g,'#').replace(/\s+/g,'').toUpperCase(); }
 const aliases=new Map();
 for(const entry of Object.values(MOLECULE_CATALOG)){
+  const molecularFormula=key(entry.molecularFormula || entry.formula);
   for(const name of [entry.formula,entry.molecularFormula,entry.name,entry.englishName,...entry.aliases]){
     if(!name) continue;
     const norm=key(name);
     if(!aliases.has(norm)) aliases.set(norm,{text:name,ids:new Set()});
-    aliases.get(norm).ids.add(entry.id);
+    const match=aliases.get(norm);
+    match.ids.add(entry.id);
+    if(entry.uniqueFormula===false && norm===molecularFormula) match.ambiguous=true;
   }
+}
+function matchedMolecule(text,match){
+  const ids=match?[...match.ids]:[];
+  // A formula may admit isomers even if the library currently carries only one.
+  return match?.ambiguous ? {text,ids,ambiguous:true} : {text,ids};
 }
 export function lookupBoardMolecule(raw) {
   const text=String(raw ?? '').trim().slice(0,96);
   const norm=key(text);
   const match=aliases.get(norm) || aliases.get(norm.replace(/(?:分子|MOLECULE)$/u,''));
-  return {text,ids:match?[...match.ids]:[]};
+  return matchedMolecule(text,match);
 }
 
 // Vector skeletons, not a language model: block Latin letters, numerals, and
@@ -324,10 +332,9 @@ export async function recognizeBoardMolecule(strokes, aspect=2){
   candidates.sort((a,b)=>a.cost-b.cost);
   const top=candidates[0];
   if(!top) return {text:closest.worst<.155?closest.text:'',ids:[]};
-  const ids=[...top.match.ids];
   // Same chemical identity under multiple aliases isn't ambiguity. If two
   // different structures are comparably plausible, defer to the board writer.
   const rival=candidates.find(c=>[...c.match.ids].some(id=>!top.match.ids.has(id)));
   if(rival && rival.cost-top.cost<.032) return {text:closest.worst<.155?closest.text:'',ids:[]};
-  return {text:top.match.text,ids};
+  return matchedMolecule(top.match.text,top.match);
 }

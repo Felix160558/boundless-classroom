@@ -1,4 +1,4 @@
-import {normalizeBoardVisual} from './board-visual.js?v=graphic-board-75';
+import {normalizeBoardVisual} from './board-visual.js?v=chemboard-library-103';
 
 // Small DOM-only Markdown renderer: model HTML and URLs are never executed.
 const inlinePattern=/(`[^`\n]+`|\\\([\s\S]*?\\\)|(?<!\\)\$(?!\s)(?:\\.|[^$\n])+?(?<!\s)\$(?!\d)|\*\*[^\n]+?\*\*|__[^\n]+?__|\*[^*\n]+?\*|(?<!\w)_[^_\n]+?_(?!\w)|!?\[[^\]\n]+\]\([^\n)]*\))/g;
@@ -74,19 +74,102 @@ export function plainFormula(text){
 
 function inlinePlain(parts){return parts.map(part=>part.children?inlinePlain(part.children):part.type==='math'?(/\\[a-zA-Z]/.test(plainFormula(part.text))?'公式见对话':plainFormula(part.text)):part.text).join('');}
 const trimText=(value,max)=>[...String(value).trim()].slice(0,max).join('');
-export function lessonNotes(reply,supplied){
-  if(supplied&&typeof supplied.title==='string'&&Array.isArray(supplied.points)){
-    const points=supplied.points.filter(p=>typeof p==='string'&&p.trim()&&!/\\|\*\*|```|<[^>]*>/.test(p)).slice(0,3).map(p=>trimText(p.replace(/\s+/g,' '),96));
-    if(points.length){
-      const visual=normalizeBoardVisual(supplied.visual);
-      return {title:/\\|<[^>]*>/.test(supplied.title)?'Key ideas':trimText(supplied.title.replace(/[*`#]/g,''),40),points,...(visual?{visual}:{})};
-    }
+const hanText=/\p{Script=Han}/u;
+const conversationalReply=/^(?:hi|hello|hey|good (?:morning|afternoon|evening)|thanks|thank you|you(?:'re| are) welcome|sure|of course|okay|ok|yes|no|got it|understood|how can i help(?: you)?(?: today)?|what (?:would you like to learn|can i help you with)(?: today)?|你好|您好|早上好|下午好|晚上好|谢谢|不用谢|不客气|当然|好的?|可以|是的|不是|没问题|明白了|收到|你想学什么|有什么可以帮你(?:的)?(?:吗)?|有什么想问(?:的)?(?:吗)?)$/iu;
+
+function isConversationalReply(reply) {
+  const phrases=reply.trim().replace(/^(?:喵[🐾\s，！!,.。~～]*|🐾\s*)/u,'')
+    .replace(/[\s🐾]+$/u,'').split(/[.!?。！？]+/u).map(phrase=>phrase.trim()).filter(Boolean);
+  return !phrases.length || phrases.every(phrase=>conversationalReply.test(phrase));
+}
+
+const aqueous=String.raw`(?:\s*\(aq\))?`;
+const ammonium=String.raw`NH4\+${aqueous}`;
+const hydroxide=String.raw`OH-${aqueous}`;
+const ammonia=String.raw`NH3${aqueous}`;
+const water=String.raw`H2O(?:\s*\((?:aq|l)\))?`;
+const reactants=String.raw`(?:${ammonium}\s*\+\s*${hydroxide}|${hydroxide}\s*\+\s*${ammonium})`;
+const products=String.raw`(?:${ammonia}\s*\+\s*${water}|${water}\s*\+\s*${ammonia})`;
+const protonEquation=new RegExp(String.raw`(?<![A-Za-z0-9_])${reactants}\s*(?:→|⇌|⇄|⇆|⇒|->|=>|<=>)\s*${products}(?![A-Za-z0-9_+\-])`,'u');
+
+const proton=String.raw`(?:proton\b|H\+)`;
+const protonHandoff=new RegExp(String.raw`(?<![A-Za-z0-9_])${ammonium}\s*(?:(?:donates?|gives?|transfers?|passes?|loses?)\s+(?:(?:a|one|the|its)\s+)?${proton}\s+to\s*|(?:把|将)?\s*(?:一个)?\s*(?:质子|H\+)\s*(?:转移给|传给|交给|给)\s*)${hydroxide}(?![A-Za-z0-9_])`,'iu');
+const joinProducts=String.raw`\s*(?:and\b|与|和|及|、|\+)\s*`;
+const protonProducts=new RegExp(String.raw`(?:forms?|forming|yields?|yielding|produces?|producing|giving|生成|形成|得到|产物为)\s*(?:${ammonia}${joinProducts}${water}|${water}${joinProducts}${ammonia})(?![A-Za-z0-9_+\-])`,'iu');
+
+function describesProtonTransfer(text) {
+  const formula=plainFormula(text.replace(/\\(?:longrightarrow|Rightarrow)\b/g,'→')
+    .replace(/\\xrightarrow(?:\{[^{}]*\})?/g,'→'))
+    .replace(/\\(?:ce|mathrm|text)\b/g,'').replace(/\\q?quad\b/g,' ')
+    .normalize('NFKC').replace(/[−–]/g,'-')
+    .replace(/\\[()[\]]|[{}$\u0060*]/g,'');
+  if (protonEquation.test(formula)) return true;
+  const handoff=protonHandoff.exec(formula);
+  if (!handoff) return false;
+  const after=handoff.index+handoff[0].length;
+  return protonProducts.test(formula.slice(after,after+120));
+}
+
+function shortFigureText(value, limit) {
+  const text=String(value).replace(/[\\\u0060\u0000-\u001f\u007f]/g,' ')
+    .replaceAll('<','＜').replaceAll('>','＞').trim().replace(/\s+/gu,' ');
+  if ([...text].length<=limit) return text;
+  const shortened=trimText(text,limit-1);
+  const lastSpace=shortened.lastIndexOf(' ');
+  return (lastSpace>(shortened.length*.67)?shortened.slice(0,lastSpace):shortened)+'…';
+}
+
+function conceptMap(title, points, question, chinese) {
+  const generic=title==='Key ideas'||title==='一起记住';
+  const center=shortFigureText(generic&&question?question:title,24)||(chinese?'要点':'Key idea');
+  const labels=[...new Set(points.map(point=>shortFigureText(point,36)).filter(Boolean))];
+  return normalizeBoardVisual({kind:'concept-map',center,labels,
+    alt:trimText([center,...labels].join(chinese?'。':'. '),140)});
+}
+
+function boardParagraphs(block) {
+  if (block.children) return [inlinePlain(block.children)];
+  if (block.items) return block.items.map(inlinePlain);
+  if (block.type==='table') return block.rows.slice(0,3).map(row=>row.map(inlinePlain).join(' · '));
+  return block.type==='math'?[plainFormula(block.text)]:[];
+}
+
+export function lessonNotes(reply,supplied,question='') {
+  reply=String(reply??'');
+  const summaryPoints=Array.isArray(supplied?.points)?supplied.points.filter(point=>
+    typeof point==='string'&&point.trim()&&!/\\|\*\*\*?|\u0060\u0060\u0060|<[^>]*>/.test(point)):[];
+
+  const chinese=hanText.test(summaryPoints.join(' ')||reply);
+  const defaultTitle=chinese?'一起记住':'Key ideas';
+  const conversational=isConversationalReply(reply);
+  let title=typeof supplied?.title==='string'&&summaryPoints.length>0?
+    trimText(supplied.title.replace(/[*\u0060#]/g,''),40):defaultTitle;
+  if (!title||/\\|<[^>]*>/.test(title)) title=defaultTitle;
+  let points=summaryPoints;
+  if (!points.length) {
+    // Keep source wording and equations when the model omitted plain-language board notes.
+    const paragraphs=replyBlocks(reply).flatMap(boardParagraphs);
+    points=paragraphs.flatMap(paragraph=>paragraph.split(/(?<=[。！？.!?])\s+|(?<=[。！？])|\n/))
+      .map(sentence=>sentence.trim().replace(/^喵[，、,!！]\s*/u,''))
+      .filter(sentence=>sentence&&!/^(?:你好|您好|Hi|Hey|Hello)[!！,，。.]?$/iu.test(sentence));
   }
-  // An extractive fallback, never an extra paid call or an invented summary.
-  const paragraphs=replyBlocks(reply).flatMap(block=>block.children?[inlinePlain(block.children)]:block.items?block.items.map(inlinePlain):[]);
-  const sentences=paragraphs.flatMap(p=>p.split(/(?<=[。！？.!?])\s*|\n/)).map(s=>s.trim()).filter(s=>s.length>5&&!/^(喵[，,！!]|你好|Hi[!,]|Hey[!,])/.test(s));
-  const points=sentences.slice(0,3).map(s=>[...s].length>96?trimText(s,95)+'…':s);
-  return points.length?{title:/[\u4e00-\u9fff]/.test(reply)?'一起记住':'Key ideas',points}:null;
+  points=points.slice(0,3).map(point=>{
+    const text=point.trim().replace(/\s+/gu,' ');
+    return [...text].length<=96?text:trimText(text,95)+'…';
+  });
+  if (!points.length || (conversational&&!summaryPoints.length&&points.every(point=>point.length<=5))) return null;
+
+  let visual=normalizeBoardVisual(supplied?.visual);
+  if (describesProtonTransfer([reply,...points].join('\n'))) {
+    visual={kind:'proton-transfer',language:chinese?'zh':'en',
+      alt:chinese?'示意图。铵离子将一个质子转移给氢氧根，生成氨和水。':
+        'Schematic. Ammonium transfers a proton to hydroxide, forming ammonia and water.'};
+  } else if (visual?.kind==='proton-transfer') {
+    // The built-in animation only represents this exact example.
+    visual=null;
+  }
+  if (!visual&&!conversational) visual=conceptMap(title,points,question,chinese);
+  return {title,points,...(visual?{visual}:{})};
 }
 
 function mathNode(source,display){

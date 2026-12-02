@@ -1,18 +1,20 @@
 import * as THREE from './three.module.min.js';
 import {createCatTeacher} from './cat-teacher.js?v=resource-cache-83';
-import {createMoleculeStage} from './molecule-lesson.js?v=quiet-shape-31';
+import {createMoleculeStage} from './molecule-lesson.js?v=chemboard-library-103';
 import {createSpaceSky} from './space-sky.js?v=medieval-lounge-40';
 import {createLocalStudentBody} from './live/student-vr-body.js?v=xr-ink-76';
 import {createXRAvatarMenu} from './live/xr-avatar-menu.js?v=frog-seat-61';
 import {avatarPreference} from './live/avatar-preference.js?v=frog-seat-61';
 import {createXRTeacherConversation} from './live/xr-teacher-conversation.js?v=vr-mic-86';
-import {drawBoardVisual} from './whiteboard-art.js?v=graphic-board-75';
+import {drawBoardVisual} from './whiteboard-art.js?v=chemboard-library-103';
 import {createXRRoomMovement} from './live/xr-room-movement.js?v=xr-ink-76';
 import {createPointerBoardInk,createXRBoardInk,paintBoardStroke} from './live/xr-board-ink.js?v=shared-ink-77';
-import {createLocalChemistryBoard} from './live/local-chemistry-board.js?v=xr-ink-76';
-import {createPreviewMolecules} from './live/preview-molecules.js?v=shared-ink-77';
+import {createLocalChemistryBoard} from './live/local-chemistry-board.js?v=chemboard-library-103';
+import {createPreviewMolecules} from './live/preview-molecules.js?v=chemboard-library-103';
 
 const TAU = Math.PI * 2;
+const PROTON_ANIMATION_SECONDS = 1.35;
+const PROTON_ANIMATION_STEPS = 30;
 
 export function createSpace(container, onState=()=>{}) {
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
@@ -42,6 +44,7 @@ export function createSpace(container, onState=()=>{}) {
   let xrConversation=null,conversationState={label:'语音对话',active:false,disabled:false};
   const seatedMenuView=()=>({position:seatPosition.toArray(),yaw:-seatBaseYaw});
   let boardTitle='Stay curious.', boardSubtitle='Every question is a beginning.',boardLesson=null;
+  let boardPlayback=null;
   let writingView=false,xrDraft=null,xrWalking=false;
   const boardSurface={x:0,y:2.24,z:-2.738,width:5.42,height:2.46};
   const desiredPosition=new THREE.Vector3(),desiredTarget=new THREE.Vector3(),target=new THREE.Vector3(0,1,0);
@@ -157,20 +160,15 @@ export function createSpace(container, onState=()=>{}) {
     c.fillStyle='#6c776e';c.font='22px Arial';c.textAlign='left';c.fillText('BOUNDLESS CLASSROOM',86,84);
     c.textAlign='right';c.fillText('001',1450,84);
     c.strokeStyle='#a9b2a5';c.lineWidth=1;c.beginPath();c.moveTo(86,118);c.lineTo(1450,118);c.stroke();
-    if(boardLesson){
+    if(boardLesson?.visual){
+      drawIllustratedLesson(c,boardLesson);
+    }else if(boardLesson){
       c.fillStyle='#303b37';c.textAlign='left';let size=56;
       do{c.font=size+'px Arial, sans-serif';size-=2;}while(c.measureText(boardLesson.title).width>1310&&size>=34);
       c.fillText(boardLesson.title,100,214);
-      const visual=boardLesson.visual;
-      if(visual)drawBoardVisual(c,visual,100,254,752,338);
-      const textX=visual?927:145,lineHeight=visual?44:46;
-      c.font=(visual?36:40)+'px Arial, sans-serif';
-      const rows=boardLesson.points.map(point=>wrapBoardText(point,visual?505:1250,visual?3:2));
-      const height=rows.reduce((sum,lines)=>sum+lines.length*lineHeight,0)+(rows.length-1)*20;
-      if(visual&&height>300){
-        c.font='32px Arial, sans-serif';
-        for(let i=0;i<rows.length;i++)rows[i]=wrapBoardText(boardLesson.points[i],505,2);
-      }
+      const textX=145,lineHeight=46;
+      c.font='40px Arial, sans-serif';
+      const rows=boardLesson.points.map(point=>wrapBoardText(point,1250,2));
       const textHeight=rows.reduce((sum,lines)=>sum+lines.length*lineHeight,0)+(rows.length-1)*20;
       let y=282+Math.max(0,(300-textHeight)/2)+34;
       for(const lines of rows){
@@ -183,6 +181,30 @@ export function createSpace(container, onState=()=>{}) {
     }
     c.textAlign='center';
     c.fillStyle='#9aa193';c.font='18px Arial';c.fillText('LOVE   ·   SHARE   ·   PEACE',768,642);boardTexture.needsUpdate=true;
+  }
+  function drawIllustratedLesson(c,lesson){
+    drawBoardVisual(c,lesson.visual,515,151,938,459,boardPlayback?.progress??1);
+    c.textAlign='left';
+    c.textBaseline='alphabetic';
+    c.font='600 52px Arial, sans-serif';
+    c.fillStyle='#263631';
+    let y=219;
+    for(const line of wrapBoardText(lesson.title,396,3)){
+      c.fillText(line,90,y);
+      y+=56;
+    }
+    y+=22;
+    c.font='36px Arial, sans-serif';
+    for(const point of lesson.points.slice(0,2)){
+      c.fillStyle='#8b673d';
+      c.beginPath();c.arc(95,y-11,4.5,0,TAU);c.fill();
+      c.fillStyle='#405149';
+      for(const line of wrapBoardText(point,362,2)){
+        c.fillText(line,118,y);
+        y+=42;
+      }
+      y+=17;
+    }
   }
   function wrapBoardText(text,width,maxLines){
     const chars=[...text],lines=[];let line='';
@@ -299,13 +321,51 @@ export function createSpace(container, onState=()=>{}) {
   const teacherMarker=floorLabel('TEACHER',-2.6,.9);floorLabel('LEARNER',.8,2.8);
 
   const teacher=createCatTeacher(onState),teacherSpot=new THREE.Group();
+  const teacherTarget=new THREE.Vector3();
+  let speechCue=null,speechCueElapsed=0,speechCueAudible=false,speechClock=null;
   teacherSpot.position.set(-2.55,0,.35);room.add(teacherSpot);
   teacher.group.position.x=0;teacher.group.position.z=0;teacherSpot.add(teacher.group);
   function placeTeacher(seated){
     teacherSpot.position.set(seated?-2.2:-2.55,0,seated?-1.65:.35);
     teacherSpot.rotation.y=seated?Math.atan2(seatPosition.x-teacherSpot.position.x,seatPosition.z-teacherSpot.position.z)-.25:0;
     teacherMarker.position.set(seated?-2.2:-2.6,.104,seated?-1.05:.9);
+    teacher.setAttention(seated?seatPosition:room.localToWorld(teacherTarget.set(.8,1.5,5.4)));
   }
+  function cueTeacherTeaching(cue){
+    if(!cue||mode==='home')return;
+    if(cue.kind==='model'){
+      if(!moleculeStage.teachingPoint(teacherTarget,cue.id))return;
+    }else if(cue.kind==='board'&&boardLesson){
+      board.localToWorld(teacherTarget.set(boardLesson.visual?1:-1.15,.33,.03));
+    }else return;
+    teacher.indicate(teacherTarget,1.48);
+  }
+  function playSpeechCue(){
+    if(speechCue?.visual==='proton-transfer'&&boardPlayback?.elapsed<0)boardPlayback.elapsed=0;
+    cueTeacherTeaching(speechCue);
+    speechCue=null;
+  }
+  function setTeacherSpeech(event){
+    teacher.setSpeech(event);
+    if(event.type==='start'){
+      speechCue=event.teaching??null;speechCueElapsed=0;speechCueAudible=true;
+      speechClock=event.playbackClock??null;
+      if(speechCue?.visual==='proton-transfer'&&boardPlayback?.elapsed<0){
+        boardPlayback.elapsed=-Math.max(2.25,speechCue.approxSeconds+1.8);
+      }
+    }else if(event.type==='boundary'&&speechCue&&speechCueAudible){
+      if(event.charIndex>=Math.max(0,speechCue.index-4))playSpeechCue();
+    }else if(event.type==='pause')speechCueAudible=false;
+    else if(event.type==='resume')speechCueAudible=true;
+    else if(event.type==='stop'||event.type==='interrupt'){
+      speechCue=null;speechCueAudible=false;speechClock=null;
+    }
+  }
+  function setTeacherLearningState(state){
+    if(state==='listening'||state==='thinking')speechCue=null;
+    teacher.setLearningState(state);
+  }
+
   const spaceSky=createSpaceSky(scene,{compact:container.clientWidth<650});
 
   function seatLook(yaw,pitch,out){
@@ -482,15 +542,35 @@ export function createSpace(container, onState=()=>{}) {
     studentBody.setVisible(mode==='vr',{tracked:Boolean(session)});
     if(mode==='classroom')studentBody.preload();
     if(wasSeated&&mode!=='vr'&&session)void session.end().catch(()=>{});
-    placeTeacher(mode==='vr');teacher.setClassroomMode(mode==='classroom'||mode==='vr');
+    speechCue=null;placeTeacher(mode==='vr');teacher.setClassroomMode(mode==='classroom'||mode==='vr');
     moleculeStage.group.visible=mode!=='home'&&molecularState.ids.length>0;
     container.tabIndex=mode==='vr'||molecularState.ids.length>0&&mode==='classroom'?0:-1;container.setAttribute('role',container.tabIndex===0?'region':'img');
     pose();
     // Enter/leave directly at the seat, never fly through the desk or glass.
     if(wasSeated||mode==='vr')snapView();
   }
-  function setBoard(title,subtitle){boardLesson=null;boardTitle=title;boardSubtitle=subtitle;drawBoard();}
-  function setLesson(notes){boardLesson={title:notes.title,points:notes.points.slice(0,3),visual:notes.visual};drawBoard();}
+  function setBoard(title,subtitle){
+    boardLesson=null;boardPlayback=null;boardTitle=title;boardSubtitle=subtitle;drawBoard();
+  }
+  function setLesson(notes,{waitForNarration=false}={}){
+    if(notes.visual!==boardLesson?.visual){
+      boardPlayback=notes.visual?.kind==='proton-transfer'
+        ?{elapsed:waitForNarration?-7:-1.15,progress:reduceMotion.matches?1:0}
+        :null;
+    }
+    boardLesson={title:notes.title,points:notes.points.slice(0,3),visual:notes.visual};
+    drawBoard();
+  }
+  function advanceBoardAnimation(dt){
+    if(!boardPlayback||boardPlayback.progress===1||writingView||mode==='home')return;
+    if(speechCue?.visual==='proton-transfer'&&!speechCueAudible&&boardPlayback.elapsed<0)return;
+    boardPlayback.elapsed+=dt;
+    const progress=reduceMotion.matches?1:
+      Math.min(1,Math.max(0,Math.floor(boardPlayback.elapsed/PROTON_ANIMATION_SECONDS*PROTON_ANIMATION_STEPS)/PROTON_ANIMATION_STEPS));
+    if(progress===boardPlayback.progress)return;
+    boardPlayback.progress=progress;
+    drawBoard();
+  }
   function setMolecularScene(next={}){
     const starting=molecularState.ids.length===0;
     const ids=moleculeStage.setModels(next.ids||[],{dipole:next.dipole===true});
@@ -523,6 +603,17 @@ export function createSpace(container, onState=()=>{}) {
     if(hovered&&!moving&&teacherTime-hoverStarted>.65&&teacherTime-lastLook>7){
       teacher.react('look',pointerX*2);lastLook=teacherTime;hoverStarted=Infinity;
     }
+    if(speechCue&&speechCueAudible){
+      speechCueElapsed+=dt;
+      const playback=speechClock?.();
+      if(Number.isFinite(playback?.duration)&&playback.duration>0){
+        if(playback.seconds>=Math.max(.10,speechCue.fraction*playback.duration-.12))playSpeechCue();
+      }else{
+        const delay=speechCue.openingSeconds??(speechCue.visual?Math.min(8,speechCue.approxSeconds):null);
+        if(delay!==null&&speechCueElapsed>=delay)playSpeechCue();
+      }
+    }
+    advanceBoardAnimation(dt);
     teacher.update(dt,{reducedMotion:reduceMotion.matches,xr:mode==='vr'||renderer.xr.isPresenting,time:time/1000});
     moleculeStage.update(reduceMotion.matches?0:time/1000,dt);
     spaceSky.update(reduceMotion.matches||renderer.xr.isPresenting?0:dt);
@@ -645,7 +736,7 @@ export function createSpace(container, onState=()=>{}) {
   }
   onState('ready');
   teacher.load();
-  return {setMode,setBoard,setLesson,setMolecularScene,resize,greetTeacher:()=>teacher.react('tap'),setTeacherSpeech:event=>teacher.setSpeech(event),setTeacherLearningState:state=>teacher.setLearningState(state),
+  return {setMode,setBoard,setLesson,setMolecularScene,resize,greetTeacher:()=>teacher.react('tap'),setTeacherSpeech,setTeacherLearningState,cueTeacherTeaching,
     clearBoardInk(){xrInk.cancel();pointerInk.clear();localBoard.clear();setWritingView(false);},
     setConversationState(state){conversationState=state;xrConversation?.setState(state);},
     immersiveSupported,enterImmersive,async endImmersive(){if(session)await session.end();}};

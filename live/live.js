@@ -1,16 +1,16 @@
 import {BoardModel, newRoomCode} from './board-model.js';
 import {ClassroomPeer} from './rtc.js';
-import {MOLECULE_CATALOG} from '../molecule-catalog.js?v=quiet-shape-31';
+import {MOLECULE_CATALOG} from '../molecule-catalog.js?v=chemboard-library-103';
 import {createRoomCast} from './room-cast.js?v=station-room-38';
 import {createRoomPointer} from './room-pointer.js?v=station-room-38';
 import {mountAppointment} from './appointment.js?v=medieval-lounge-40';
-import {mountRoomInvitation, roomCodeFromURL, roomServiceOrigin} from './room-invitation.js?v=trio-online-54';
-import {stationView} from './room-sky.js?v=fortune-original-101';
+import {mountRoomInvitation, roomCodeFromURL, roomServiceOrigin} from './room-invitation.js?v=chemboard-library-103';
+import {stationView} from './room-sky.js?v=chemboard-library-103';
 import {paintBoardStroke} from './xr-board-ink.js?v=shared-ink-77';
-import {createPreviewRoom, isPagesPreview, PREVIEW_NOTICE} from './preview-room.js?v=frog-seat-61';
+import {createPreviewRoom, isPagesPreview, PREVIEW_NOTICE} from './preview-room.js?v=chemboard-library-103';
 import {avatarPreference} from './avatar-preference.js?v=frog-seat-61';
 
-import {lookupBoardMolecule, recognizeBoardMolecule, selectCircledInk, strokesAtEraser} from './board-chemistry.js?v=ink-chemboard-42';
+import {lookupBoardMolecule, recognizeBoardMolecule, selectCircledInk, strokesAtEraser} from './board-chemistry.js?v=chemboard-library-103';
 
 const roomService = roomServiceOrigin(document.body.dataset.roomService);
 const configurationError = roomService === null ? 'The room service is misconfigured. Contact the classroom host.' : '';
@@ -161,7 +161,7 @@ function showMolecule(state) {
   currentMolecule = state?.id && Object.hasOwn(MOLECULE_CATALOG,state.id) ? state : null;
   moleculePicker.value = currentMolecule?.id ?? '';
   if (currentMolecule && !stationView.ready && !moleculeLoad) {
-    moleculeLoad = import('./room-molecule.js?v=station-room-38').then(({createRoomMolecule}) => {
+    moleculeLoad = import('./room-molecule.js?v=chemboard-library-103').then(({createRoomMolecule}) => {
       moleculeRenderer = createRoomMolecule($('molecule-viewport'), {
         onRotate:next => {
           currentMolecule = next;
@@ -460,12 +460,15 @@ async function identifyInk(selected,ratio,immersive=false) {
   if (immersive) inkNote('Reading the formula…');
   try { result=await recognizeBoardMolecule(selected,ratio); } catch { result={text:'',ids:[]}; }
   if (!session || target.g!==generation || target.epoch!==board.epoch || target.revision!==inkRevision) return;
-  if (result.ids.length===1) {
+  if (!result.ambiguous && result.ids.length===1) {
     addSelectedModel(target,result.ids[0]);
     if (immersive) inkNote('Bringing the model into view…');
     return;
   }
-  if (immersive) {inkNote('Write the formula clearly and circle it again.');return;}
+  if (immersive) {
+    inkNote(result.ids.length ? 'Write the specific chemical name or condensed structure, then circle it.' : 'Write the formula clearly and circle it again.');
+    return;
+  }
   inkTarget=target;
   $('ink-name').value=result.text;
   $('ink-correction-status').textContent='';
@@ -477,8 +480,8 @@ correction.addEventListener('close',()=>{ if (!correction.open) inkTarget=null; 
 $('ink-correction-form').addEventListener('submit',event=>{
   event.preventDefault();
   if (!inkTarget) return;
-  const {ids}=lookupBoardMolecule($('ink-name').value);
-  if (ids.length!==1) {
+  const {ids,ambiguous}=lookupBoardMolecule($('ink-name').value);
+  if (ambiguous || ids.length!==1) {
     $('ink-correction-status').textContent=ids.length ? 'Try a more specific chemical name.' : 'No ChemBoard model matches that name or formula.';
     return;
   }

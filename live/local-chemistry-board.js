@@ -1,4 +1,4 @@
-import {lookupBoardMolecule,recognizeBoardMolecule,selectCircledInk,strokesAtEraser} from './board-chemistry.js?v=ink-chemboard-42';
+import {lookupBoardMolecule,recognizeBoardMolecule,selectCircledInk,strokesAtEraser} from './board-chemistry.js?v=chemboard-library-103';
 
 const MAX_MODELS=3, MAX_STROKES=1000, MAX_POINTS=40000, MAX_STROKE_POINTS=512;
 const clamp=(number,min,max)=>Math.min(max,Math.max(min,number));
@@ -36,12 +36,12 @@ export function createLocalChemistryBoard({onChange=()=>{},onNotice=()=>{}}={}){
     strokes.clear();models=[];pointCount=0;
     publish();
   }
-  function addModel(target,{text,ids}){
+  function addModel(target,{text,ids,ambiguous}){
     if(target.revision!==revision||!target.strokes.every(id=>strokes.has(id)))return {code:'cancelled'};
     if(models.length>=MAX_MODELS)return notify('chemistry_full',text,ids);
     const source=new Set(target.strokes);
     if(models.some(model=>model.strokes.some(id=>source.has(id))))return notify('ink_already_linked',text,ids);
-    if(ids.length!==1){
+    if(ambiguous || ids.length!==1){
       pending=target;
       return notify(ids.length?'ambiguous':'no_match',text,ids);
     }

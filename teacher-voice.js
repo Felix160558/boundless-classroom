@@ -37,9 +37,10 @@ function outputTime(context){
 // Audio playback only. Provider authentication and synthesis stay in the client/gateway.
 export function createTeacherVoice({synthesize,synthesizeStream,canStream=()=>false,onSpeech=()=>{},onState=()=>{},isAllowed=()=>true,env=globalThis}){
   let audio=null,context=null,current=null,generation=0,state='idle';
-  // Begin after 80 ms of valid PCM instead of waiting for 140 ms; keep a
-  // small initial cushion and the existing scheduling horizon for smooth playback.
-  const sampleRate=24000,maxPCM=8*1024*1024,initialFrames=1920,chunkFrames=4800;
+  const sampleRate=24000,maxPCM=8*1024*1024,chunkFrames=4800;
+  // Start on 40 ms of decoded audio. After a real underrun, rebuild 80 ms
+  // before restarting so a jittery connection doesn't chatter.
+  const firstFrames=960,recoveryFrames=1920;
   const later=env.setTimeout?.bind(env)||setTimeout,clearLater=env.clearTimeout?.bind(env)||clearTimeout;
   const emit=(next,message='')=>{state=next;onState(next,message);};
   const stopMouth=(completed=false)=>onSpeech('stop',{completed});
@@ -72,7 +73,12 @@ export function createTeacherVoice({synthesize,synthesizeStream,canStream=()=>fa
   function unlock(){
     // A short silent WAV primes the SAME audio element during a user gesture.
     // Autoplay may still be refused later; retain that reply for manual play.
-    if(current)return;
+    if(current){
+      // An entry/tap can arrive during synthesis, before the first PCM packet.
+      // Resume the very context that will play this reply during that gesture.
+      if(current.mode==='stream'&&current.context.state==='suspended')resumeStream(current);
+      return;
+    }
     try{
       const ctx=streamPlayer();if(ctx){
         // Prime WebAudio inside the same send/toggle user gesture, before any network wait.
@@ -136,7 +142,8 @@ export function createTeacherVoice({synthesize,synthesizeStream,canStream=()=>fa
       }
       // Keep only a short horizon of scheduled nodes. Remaining decoded PCM has
       // the same 8 MiB input/duration bound as the network client.
-      if(take.sources.size||take.queuedFrames>=initialFrames||take.done){
+      const minimumFrames=take.scheduledFrames===0?firstFrames:recoveryFrames;
+      if(take.nextTime>now||take.queuedFrames>=minimumFrames||take.done){
         while(take.queue.length&&take.nextTime<now+1.2){
           const samples=take.queue.shift();take.queuedFrames-=samples.length;
           const buffer=ctx.createBuffer(1,samples.length,sampleRate);buffer.getChannelData(0).set(samples);

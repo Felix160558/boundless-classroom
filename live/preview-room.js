@@ -1,6 +1,6 @@
 // GitHub Pages has no room server. This adapter is deliberately tab-local:
 // it never opens a connection, shares state or silently replaces a failed server.
-import {MOLECULE_CATALOG} from '../molecule-catalog.js?v=quiet-shape-31';
+import {MOLECULE_CATALOG} from '../molecule-catalog.js?v=chemboard-library-103';
 
 export const PREVIEW_NOTICE = 'Solo preview · live sessions are not connected';
 export function isPagesPreview(hostname) {

@@ -1,6 +1,6 @@
 import * as THREE from '../three.module.min.js';
-import {MOLECULE_CATALOG} from '../molecule-catalog.js?v=quiet-shape-31';
-import {createMoleculeStage} from '../molecule-lesson.js?v=reservation-room-36';
+import {MOLECULE_CATALOG} from '../molecule-catalog.js?v=chemboard-library-103';
+import {createMoleculeStage} from '../molecule-lesson.js?v=chemboard-library-103';
 
 export function createRoomMolecule(host, {onRotate, onError}) {
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');

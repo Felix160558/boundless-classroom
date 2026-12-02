@@ -1,7 +1,6 @@
-import {pcm16Base64} from './dictation.js?v=quiet-input-33';
+import {pcm16Base64,keepTranscriptionForRetry} from './dictation.js?v=chemboard-library-103';
 
 const maxTurnSeconds=30;
-const endPauseSeconds=1.25;
 const minVoiceSeconds=.24;
 const preRollSeconds=.24;
 const voiceThreshold=.012;
@@ -81,6 +80,7 @@ export function createVRVoiceCapture({
     current=null;
     clearTimeout(session.startTimer);
     park(session);
+    session.retained=null;
     session.controller?.abort();
     for (const track of session.stream?.getTracks()||[]) {
       track.removeEventListener?.('ended',session.onEnded);
@@ -105,6 +105,7 @@ export function createVRVoiceCapture({
     if (!session) return false;
     session.paused=true;
     park(session);
+    session.retained=null;
     session.controller?.abort();
     session.controller=null;
     return true;
@@ -114,6 +115,7 @@ export function createVRVoiceCapture({
     const session=current;
     if (!session||session.take||session.controller) return false;
     session.paused=false;
+    session.retained=null;
     if (!session.source) return true;
     if (session.audio.state!=='running'||session.stream.getTracks().some(track=>track.readyState==='ended')) {
       close(session,'error','麦克风已断开，请重新开启语音对话。','device_disconnected');
@@ -163,7 +165,7 @@ export function createVRVoiceCapture({
   function finishPlayback() {
     const session=current;
     const take=session?.take;
-    if (!session||session.controller||session.playbackTimer||(take&&take.mode!=='interrupt')) return;
+    if (!session||session.controller||session.retained||session.playbackTimer||(take&&take.mode!=='interrupt')) return;
     if (take) take.outro=true;
     session.playbackTimer=setTimeout(()=>{
       session.playbackTimer=null;
@@ -193,33 +195,50 @@ export function createVRVoiceCapture({
       emit('waiting','没有听清，请再说一次。',{code:'no_speech'});
       return false;
     }
+    try {
+      const audio=pcm16Base64(take.chunks,session.audio.sampleRate,maxTurnSeconds);
+      take.chunks.length=0;
+      return recognize(session,{audio,requestId:crypto.randomUUID()});
+    } catch {
+      emit('waiting','录音未能保存，请再说一次。',{code:'device_unavailable'});
+      return false;
+    }
+  }
+
+  async function recognize(session,recording) {
     const controller=new AbortController();
     session.controller=controller;
     emit('transcribing','正在识别…');
-    let text='';
-    let failure='';
-    let code='unavailable';
     try {
-      const audio=pcm16Base64(take.chunks,session.audio.sampleRate,maxTurnSeconds);
-      const result=await transcribe(audio,{signal:controller.signal});
-      text=typeof result?.text==='string'?result.text.trim():'';
+      const result=await transcribe(recording.audio,{signal:controller.signal,requestId:recording.requestId,onRetry:()=>{
+        if(current===session&&!controller.signal.aborted)emit('transcribing','正在重连');
+      }});
+      if(current!==session||controller.signal.aborted)return false;
+      const text=typeof result?.text==='string'?result.text.trim():'';
+      session.controller=null;
       if (!text) {
-        failure='没有听清，请再说一次。';
-        code='no_speech';
+        emit('waiting','没有听清，请再说一次。',{code:'no_speech'});return false;
       }
+      onTranscript(text.slice(0,4000));return true;
     } catch (error) {
-      failure=error?.message||'语音识别失败，请重试。';
-      code=error?.code||code;
+      if(current!==session||controller.signal.aborted)return false;
+      session.controller=null;
+      const code=error?.code||'unavailable';
+      if(keepTranscriptionForRetry(recording,code)){
+        session.retained=recording;
+        emit('waiting','录音已保留，点一下即可重试。',{code,canRetry:true});
+      }else emit('waiting',error?.message||'语音识别失败，请重试。',{code:code==='transcription_empty'?'no_speech':code});
+      return false;
     } finally {
       if (session.controller===controller) session.controller=null;
     }
-    if (current!==session||controller.signal.aborted) return false;
-    if (!text) {
-      emit('waiting',failure,{code});
-      return false;
-    }
-    onTranscript(text.slice(0,4000));
-    return true;
+  }
+
+  function retryTranscription() {
+    const session=current,recording=session?.retained;
+    if(!recording||session.controller||session.take)return Promise.resolve(false);
+    session.retained=null;
+    return recognize(session,recording);
   }
 
   function monitorPlayback(session,take,chunk,rate) {
@@ -263,6 +282,8 @@ export function createVRVoiceCapture({
       setVoiceActive(take,true);
     }
     // Drop a brief noise spike instead of sending it or retaining its audio.
+    // Keep more thinking time for a tentative start or a short interjection.
+    const endPauseSeconds=take.voicedSamples>=rate*.5 ? .9 : 1.25;
     const paused=take.samples-take.lastVoiceSample>=rate*endPauseSeconds;
     if (paused&&take.voicedSamples<rate*minVoiceSeconds) {
       clearTimeout(take.timer);
@@ -346,5 +367,5 @@ export function createVRVoiceCapture({
     return ready;
   }
 
-  return {supported,start,listen,listenForInterruption,finishPlayback,wake,pause,stop,finish,get active(){return Boolean(current);}};
+  return {supported,start,listen,listenForInterruption,finishPlayback,wake,pause,stop,finish,retryTranscription,get active(){return Boolean(current);}};
 }

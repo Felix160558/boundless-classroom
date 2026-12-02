@@ -1,5 +1,5 @@
 import * as THREE from './three.module.min.js';
-import {MOLECULE_CATALOG} from './molecule-catalog.js?v=quiet-shape-31';
+import {MOLECULE_CATALOG} from './molecule-catalog.js?v=chemboard-library-103';
 
 // ChemBoard's finite atom/bond catalogue is rendered in the existing classroom.
 // No coordinates, charges or dipole directions are guessed from a chat reply.
@@ -9,8 +9,8 @@ export function createMoleculeStage(parent) {
   const reduced=typeof matchMedia==='function'?matchMedia('(prefers-reduced-motion: reduce)'):{matches:false};
   const resources=new Set(),objects=[],hitObjects=[];
   const up=new THREE.Vector3(0,1,0),forward=new THREE.Vector3(0,0,1);
-  const palette={H:0xf1eee4,C:0x68737b,N:0x8198bf,O:0xb9665f,F:0x8ab9a2,Cl:0x80ae92,Br:0xa48169,I:0x9a88b2,S:0xc7b67c,P:0xc49a79,B:0xb8a091,Si:0x9fa9ad};
-  const radii={H:.23,C:.34,N:.32,O:.32,F:.29,Cl:.41,Br:.44,I:.48,S:.39,P:.39,B:.34,Si:.40};
+  const palette={H:0xf1eee4,C:0x68737b,N:0x8198bf,O:0xb9665f,F:0x8ab9a2,Cl:0x80ae92,Br:0xa48169,I:0x9a88b2,S:0xc7b67c,P:0xc49a79,B:0xb8a091,Si:0x9fa9ad,Xe:0x79b7c3};
+  const radii={H:.23,C:.34,N:.32,O:.32,F:.29,Cl:.41,Br:.44,I:.48,S:.39,P:.39,B:.34,Si:.40,Xe:.50};
   let ids=[],dipole=false,reveal=0,activeModel=0;
   function keep(resource){resources.add(resource);return resource;}
   function material(color,basic=false){
@@ -77,10 +77,11 @@ export function createMoleculeStage(parent) {
     const span=Math.max(size.x,size.y,size.z,.1),scale=Math.min(.65,(count===1?1.40:1.08)/span);
     for(const point of positions)point.multiplyScalar(scale);
     const atomMaterials={},atomRadii=[];
+    const sphere=entry.atoms.length>30?new THREE.SphereGeometry(1,20,16):new THREE.SphereGeometry(1,32,24);
     for(let i=0;i<entry.atoms.length;i++){
-      const element=entry.atoms[i][0],radius=Math.max(.035,(radii[element]||.35)*scale);atomRadii.push(radius);
+      const element=entry.atoms[i][0],radius=(radii[element]||.35)*scale;atomRadii.push(radius);
       atomMaterials[element]||=material(palette[element]||0xa9a6a2);
-      const atom=mesh(new THREE.SphereGeometry(radius,32,24),atomMaterials[element],body,positions[i]);atom.name=`${entry.id} ${element} ${i+1}`;atom.userData.modelIndex=slot;hitObjects.push(atom);
+      const atom=mesh(sphere,atomMaterials[element],body,positions[i]);atom.scale.setScalar(radius);atom.name=`${entry.id} ${element} ${i+1}`;atom.userData.modelIndex=slot;hitObjects.push(atom);
     }
     const bondMat=material(0xbcc8cc);
     for(const [a,b,rawOrder] of entry.bonds){
@@ -116,6 +117,18 @@ export function createMoleculeStage(parent) {
   group.visible=false;
   return {
     group,
+    teachingPoint(out,id){
+      if(!group.visible||!objects.length)return false;
+      if(id){
+        const target=objects[ids.indexOf(id)];
+        if(!target)return false;
+        target.holder.getWorldPosition(out);
+      }else{
+        const {holder}=objects[0];
+        group.localToWorld(out.set(objects.length===1?holder.position.x:0,holder.position.y,holder.position.z));
+      }
+      return true;
+    },
     setModels(nextIds,{dipole:showDipole=false}={}){
       const selected=[...new Set(Array.isArray(nextIds)?nextIds:[])].filter(id=>typeof id==='string'&&Object.hasOwn(MOLECULE_CATALOG,id)).slice(0,2);
       dipole=showDipole===true;

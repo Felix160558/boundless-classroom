@@ -25,7 +25,7 @@ function validBoardMark(mark) {
         boardPoint(x - a, y - a) && boardPoint(x + a, y + a);
     case 'path':
       return mark.length === 3 && Array.isArray(x) && x.length >= 2 && x.length <= 20 &&
-        x.every(point => Array.isArray(point) && point.length === 2 && boardPoint(...point));
+        Array.from(x).every(point => Array.isArray(point) && point.length === 2 && boardPoint(...point));
     case 'label':
       return mark.length === 5 && boardPoint(x, y) && !!boardFigureText(a, 36);
     default:
@@ -35,8 +35,22 @@ function validBoardMark(mark) {
 
 export function normalizeBoardVisual(value) {
   const alt = boardFigureText(value?.alt, 140);
+  if (!alt) return null;
+
+  if (value.kind === 'proton-transfer') {
+    const {language} = value;
+    return language === 'en' || language === 'zh' ? {kind:'proton-transfer',language,alt} : null;
+  }
+  if (value.kind === 'concept-map') {
+    const center = boardFigureText(value.center, 24);
+    if (!center || !Array.isArray(value.labels) || value.labels.length < 1 || value.labels.length > 3) return null;
+    const labels = Array.from(value.labels, label => boardFigureText(label, 36));
+    return labels.every(Boolean) ? {kind:'concept-map',alt,center,labels} : null;
+  }
+  if (value.kind !== undefined) return null;
+
   const marks = value?.marks;
-  if (!alt || !Array.isArray(marks) || marks.length < 1 || marks.length > 24 ||
-      !marks.every(validBoardMark) || marks.every(mark => mark[0] === 'label')) return null;
+  if (!Array.isArray(marks) || marks.length < 1 || marks.length > 24 ||
+      !Array.from(marks).every(validBoardMark) || marks.every(mark => mark[0] === 'label')) return null;
   return {alt, marks};
 }

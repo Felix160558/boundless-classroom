@@ -1,4 +1,4 @@
-import {isPagesPreview} from './preview-room.js?v=trio-online-54';
+import {isPagesPreview} from './preview-room.js?v=chemboard-library-103';
 
 const codePattern = /^[A-Z0-9]{6,12}$/;
 const localNotice = 'Local preview link · opens on this Mac';
