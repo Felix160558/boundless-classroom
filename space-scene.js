@@ -1,6 +1,6 @@
 import * as THREE from './three.module.min.js';
 import {createCatTeacher} from './cat-teacher.js?v=resource-cache-83';
-import {createMoleculeStage} from './molecule-lesson.js?v=chemboard-library-103';
+import {createMoleculeStage} from './molecule-lesson.js?v=folio-ready-105';
 import {createSpaceSky} from './space-sky.js?v=medieval-lounge-40';
 import {createLocalStudentBody} from './live/student-vr-body.js?v=xr-ink-76';
 import {createXRAvatarMenu} from './live/xr-avatar-menu.js?v=frog-seat-61';
@@ -8,9 +8,12 @@ import {avatarPreference} from './live/avatar-preference.js?v=frog-seat-61';
 import {createXRTeacherConversation} from './live/xr-teacher-conversation.js?v=vr-mic-86';
 import {drawBoardVisual} from './whiteboard-art.js?v=chemboard-library-103';
 import {createXRRoomMovement} from './live/xr-room-movement.js?v=xr-ink-76';
-import {createPointerBoardInk,createXRBoardInk,paintBoardStroke} from './live/xr-board-ink.js?v=shared-ink-77';
-import {createLocalChemistryBoard} from './live/local-chemistry-board.js?v=chemboard-library-103';
-import {createPreviewMolecules} from './live/preview-molecules.js?v=chemboard-library-103';
+import {createPointerBoardInk,createXRBoardInk,paintBoardStroke} from './live/xr-board-ink.js?v=folio-ready-105';
+import {createLocalChemistryBoard} from './live/local-chemistry-board.js?v=folio-ready-105';
+import {createPreviewMolecules} from './live/preview-molecules.js?v=folio-ready-105';
+
+import {createMoleculeHide} from './live/molecule-hide.js?v=folio-ready-105';
+import {createXRMoleculeHide} from './live/xr-molecule-hide.js?v=folio-ready-105';
 
 const TAU = Math.PI * 2;
 const PROTON_ANIMATION_SECONDS = 1.35;
@@ -123,13 +126,13 @@ export function createSpace(container, onState=()=>{}) {
   const board=mesh(new THREE.PlaneGeometry(boardSurface.width,boardSurface.height),boardMaterial,room,
     boardSurface.x,boardSurface.y,boardSurface.z);
   const xrInk=createXRBoardInk(scene,{
-    rig,getSurface:()=>boardSurface,canWrite:()=>mode==='vr',language:'zh',
+    rig,getSurface:()=>boardSurface,canWrite:()=>mode==='vr',language:'zh',blocksInput:source=>xrModelHide.owns(source),
     onFocus:focused=>{if(!focused)setWritingView(false);},
     onInteract:()=>setWritingView(true),
     onDraft:draft=>{xrDraft=draft;drawBoard();},
     onStroke:(points,style)=>{void commitBoardInk(points,style);},
   });
-  const inkModels=createPreviewMolecules(room,{rig,boardReach:true,blocksInput:source=>xrInk.owns(source)});
+  const inkModels=createPreviewMolecules(room,{rig,boardReach:true,blocksInput:source=>xrInk.owns(source)||xrModelHide.owns(source)});
   const chemistryNotes={
     recognizing:'正在识别分子式…',added:'伸手抓住模型，就能转动观察。',
     no_match:'请写清分子式，再圈一次。',ambiguous:'请把名称写得更具体，再圈一次。',
@@ -137,9 +140,26 @@ export function createSpace(container, onState=()=>{}) {
     board_full:'白板已满，可以用橡皮清理。',
   };
   const localBoard=createLocalChemistryBoard({
-    onChange:({models})=>{inkModels.setModels(models);drawBoard();},
+    onChange:({models})=>{inkModels.setModels(models);refreshHideTargets();drawBoard();},
     onNotice:({code})=>xrInk.setNotice(chemistryNotes[code]),
   });
+  let hideTargets=[];
+  function refreshHideTargets(){
+    const next=[...moleculeStage.getTargets(),...inkModels.getTargets()];
+    if(next.length!==hideTargets.length||next.some((entry,i)=>entry.object!==hideTargets[i].object)){
+      modelHide.reset();
+      hideTargets=next;
+    }
+  }
+  const modelHide=createMoleculeHide(scene,{getTargets:()=>hideTargets,onHide:hideMolecule});
+  const xrModelHide=createXRMoleculeHide(modelHide,{
+    rig,enabled:()=>mode==='vr'&&!xrSeatPending&&hideTargets.length>0,
+    blocked:(source,ray)=>xrInk.owns(source)||inkModels.grabbing||xrAvatarMenu?.hitTest(ray)||xrConversation?.hitTest(ray),
+  });
+  function hideMolecule(key){
+    if(molecularState.ids.includes(key))onState('hide-molecule',key);
+    else localBoard.hideModel(key);
+  }
   function setWritingView(enabled){
     if(writingView===enabled)return;
     writingView=enabled;drawBoard();
@@ -450,13 +470,22 @@ export function createSpace(container, onState=()=>{}) {
     onDraft:draft=>{xrDraft=draft;if(draft)setWritingView(true);drawBoard();},
     onStroke:(points,style)=>{void commitBoardInk(points,style);},
   });
-  let mouseInkModel=null;
+  let mouseInkModel=null,hidePress=null;
+  const screenAim={};
+  function aimAtMolecules(e){
+    return !session&&mode!=='home'&&hideTargets.length?modelHide.hover(pointerRay(e),screenAim,camera):null;
+  }
   function hitsTeacher(e,precise=false){return teacher.hitTest(pointerRay(e),precise);}
   function hitsMolecule(e){
     return molecularState.ids.length>0&&mode!=='home'&&moleculeStage.hitTest(pointerRay(e));
   }
   function pointerDown(e){
-    if(!touches.size&&pointerInk.begin(e))return;
+    if(hidePress)return;
+    if(e.isPrimary&&e.button===0&&aimAtMolecules(e)==='button'){
+      hidePress={id:e.pointerId,cancelled:false};
+      canvas.setPointerCapture(e.pointerId);e.preventDefault();return;
+    }
+    if(!touches.size&&pointerInk.begin(e)){modelHide.clear(screenAim);return;}
     const key=!touches.size&&mode==='vr'?inkModels.hitTest(pointerRay(e)):null;
     if(key&&e.button===0&&!mouseInkModel){
       mouseInkModel={key,id:e.pointerId,x:e.clientX,y:e.clientY};
@@ -470,19 +499,25 @@ export function createSpace(container, onState=()=>{}) {
     if(touches.size===2){const p=[...touches.values()];previousPinch=Math.hypot(p[0].x-p[1].x,p[0].y-p[1].y);}
   }
   function pointerMove(e){
+    if(hidePress){
+      if(e.pointerId===hidePress.id&&aimAtMolecules(e)!=='button')hidePress.cancelled=true;
+      return;
+    }
     if(pointerInk.move(e))return;
     if(mouseInkModel?.id===e.pointerId){
+      modelHide.clear(screenAim);
       inkModels.rotate(mouseInkModel.key,(e.clientX-mouseInkModel.x)*.018,(e.clientY-mouseInkModel.y)*.018);
       mouseInkModel.x=e.clientX;mouseInkModel.y=e.clientY;return;
     }
     const rect=canvas.getBoundingClientRect();pointerX=(e.clientX-rect.left)/rect.width-.5;pointerY=(e.clientY-rect.top)/rect.height-.5;
     if(!moving){
-      const overMolecule=e.pointerType!=='touch'&&hitsMolecule(e);
+      const hideTarget=e.pointerType==='touch'?null:aimAtMolecules(e);
+      const overMolecule=Boolean(hideTarget)||e.pointerType!=='touch'&&hitsMolecule(e);
       const over=e.pointerType!=='touch'&&!overMolecule&&hitsTeacher(e);
       if(over&&!hovered)hoverStarted=teacherTime;hovered=over;
-      canvas.style.cursor=over?'pointer':'grab';return;
+      canvas.style.cursor=(over||hideTarget==='button')?'pointer':'grab';return;
     }
-    if(tapCandidate&&Math.hypot(e.clientX-tapCandidate.x,e.clientY-tapCandidate.y)>8)tapCandidate.cancelled=true;
+    if(tapCandidate&&Math.hypot(e.clientX-tapCandidate.x,e.clientY-tapCandidate.y)>8){tapCandidate.cancelled=true;modelHide.clear(screenAim);}
     if(touches.has(e.pointerId))touches.set(e.pointerId,{x:e.clientX,y:e.clientY});
     if(touches.size===2){
       moleculeDragging=false;
@@ -498,6 +533,11 @@ export function createSpace(container, onState=()=>{}) {
     lastX=e.clientX;lastY=e.clientY;pose();
   }
   function pointerUp(e){
+    if(hidePress?.id===e.pointerId){
+      const activate=e.type==='pointerup'&&!hidePress.cancelled;hidePress=null;
+      if(activate)modelHide.activate(pointerRay(e),screenAim,camera);
+      return;
+    }
     if(pointerInk.finish(e))return;
     if(mouseInkModel?.id===e.pointerId){inkModels.finish(mouseInkModel.key);mouseInkModel=null;return;}
     if(e.type==='lostpointercapture')return;
@@ -515,7 +555,7 @@ export function createSpace(container, onState=()=>{}) {
   }
   function wheel(e){if(mode==='home')return;e.preventDefault();if(mode==='vr')return;zoom=THREE.MathUtils.clamp(zoom+e.deltaY*.0005,.6,1.65);pose();}
   canvas.style.cursor='grab';canvas.addEventListener('pointerdown',pointerDown);canvas.addEventListener('pointermove',pointerMove);
-  canvas.addEventListener('pointerleave',()=>{hovered=false;});
+  canvas.addEventListener('pointerleave',event=>{hovered=false;if(event.pointerType!=='touch')modelHide.clear(screenAim);});
   canvas.addEventListener('pointerup',pointerUp);canvas.addEventListener('pointercancel',pointerUp);canvas.addEventListener('lostpointercapture',pointerUp);
   canvas.addEventListener('wheel',wheel,{passive:false});
   canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();onState('lost');});
@@ -536,6 +576,7 @@ export function createSpace(container, onState=()=>{}) {
   function setMode(next){
     if(next===mode){pose();return;}
     const wasSeated=mode==='vr';mode=next;zoom=1;dragX=dragY=0;
+    hidePress=null;modelHide.reset();
     inkModels.layout(mode==='vr'?boardSurface:null);
     if(mode!=='vr'){pointerInk.clear();mouseInkModel=null;setWritingView(false);}
     if(mode==='vr'){seatBaseYaw=container.clientWidth<650?-.45:-.245;room.position.y=0;}
@@ -544,6 +585,7 @@ export function createSpace(container, onState=()=>{}) {
     if(wasSeated&&mode!=='vr'&&session)void session.end().catch(()=>{});
     speechCue=null;placeTeacher(mode==='vr');teacher.setClassroomMode(mode==='classroom'||mode==='vr');
     moleculeStage.group.visible=mode!=='home'&&molecularState.ids.length>0;
+    refreshHideTargets();
     container.tabIndex=mode==='vr'||molecularState.ids.length>0&&mode==='classroom'?0:-1;container.setAttribute('role',container.tabIndex===0?'region':'img');
     pose();
     // Enter/leave directly at the seat, never fly through the desk or glass.
@@ -576,6 +618,7 @@ export function createSpace(container, onState=()=>{}) {
     const ids=moleculeStage.setModels(next.ids||[],{dipole:next.dipole===true});
     molecularState={ids,dipole:next.dipole===true};
     moleculeStage.group.visible=mode!=='home'&&ids.length>0;
+    refreshHideTargets();
     moleculeDragging=false;
     if(starting&&ids.length&&mode==='classroom'){zoom=1;dragX=dragY=0;}
     container.tabIndex=mode==='vr'||ids.length>0&&mode==='classroom'?0:-1;
@@ -640,6 +683,7 @@ export function createSpace(container, onState=()=>{}) {
         xrWalking=false;
         studentBody.setSeat(seat);
       }
+      xrModelHide.update(xrFrame,referenceSpace,renderer.xr.getCamera());
       xrInk.update(xrFrame,referenceSpace,dt);
       inkModels.updateXR(xrFrame,referenceSpace);
     }
@@ -662,7 +706,7 @@ export function createSpace(container, onState=()=>{}) {
       // a physical floor-level origin to preserve the headset's relative pose.
       const active=await navigator.xr.requestSession('immersive-vr',{optionalFeatures:['hand-tracking']});
       if(mode!=='vr'){await active.end();return;}
-      session=active;
+      session=active;xrModelHide.attach(active);hidePress=null;
       pointerInk.clear();setWritingView(false);
       xrSeatPending=true;
       studentBody.setVisible(true,{tracked:true});
@@ -680,7 +724,7 @@ export function createSpace(container, onState=()=>{}) {
         if(teacher.hitTest(teacherRay,true)&&!moleculeStage.hitTest(teacherRay))teacher.react('tap');
       }
       const resetSeat=()=>{
-        xrSeatPending=true;xrWalking=false;movement.reset();xrInk.cancel();
+        xrSeatPending=true;xrWalking=false;xrModelHide.reset();movement.reset();xrInk.cancel();
         studentBody.setSeat(seat);studentBody.resetInput();
       };
       const updateVisibility=()=>onState('xr-visibility',active.visibilityState);
@@ -700,7 +744,7 @@ export function createSpace(container, onState=()=>{}) {
         active.removeEventListener('select',selectTeacher,true);
         xrAvatarMenu?.attach(null);
         xrConversation?.attach(null);
-        xrInk.attach(null);inkModels.attachXR(null);movement.reset();xrWalking=false;
+        xrModelHide.attach(null);xrInk.attach(null);inkModels.attachXR(null);movement.reset();xrWalking=false;
         xrSeatPending=false;studentBody.setSeat(seat);studentBody.setVisible(mode==='vr');studentBody.resetInput();
         rig.position.set(0,0,0);rig.rotation.set(0,0,0);pose();
         camera.fov=mode==='vr'?(container.clientWidth<650?78:66):42;

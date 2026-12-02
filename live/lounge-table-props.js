@@ -223,11 +223,16 @@ export function createLoungeTableProps(THREE, table, surfaceY) {
   const filmInk={
     fortuneFrame:{value:skyPrint.map},
     fortuneFit:{value:new THREE.Vector2(1,1)},
+    fortuneLoadRange:{value:new THREE.Vector2(-1,-1)},
     fortuneStrength:{value:0},
     fortuneDecodeVideo:{value:false},
     fortuneSidesOnly:{value:false}
   };
   const leafAspect=leafWidth/leafDepth;
+  // Negative bounds disable the ink. Otherwise the lit interval lies within 0–1.
+  function setFortuneLoadRange(start=-1,end=-1){
+    filmInk.fortuneLoadRange.value.set(start,end);
+  }
   let lastFrameAspect=0;
   function setFortuneFilm(texture,sourceAspect=.5,opacity=1,sideLightOnly=false){
     const strength=texture&&page===2&&ready()?THREE.MathUtils.clamp(opacity,0,1):0;
@@ -249,7 +254,7 @@ export function createLoungeTableProps(THREE, table, surfaceY) {
     // needs an explicit transfer in the shader, as in Three's map_fragment.
     filmInk.fortuneDecodeVideo.value=Boolean(texture.isVideoTexture&&texture.colorSpace===THREE.SRGBColorSpace);
   }
-  skyPrint.customProgramCacheKey=()=>'fortune-starlight-and-film-v3';
+  skyPrint.customProgramCacheKey=()=>'fortune-starlight-and-film-v4';
   skyPrint.onBeforeCompile=shader=>{
     Object.assign(shader.uniforms,filmInk);
     shader.fragmentShader=shader.fragmentShader.replace('#include <map_pars_fragment>',`
@@ -257,6 +262,7 @@ export function createLoungeTableProps(THREE, table, surfaceY) {
       uniform sampler2D fortuneFrame;
       uniform vec2 fortuneFit;
       uniform float fortuneStrength;
+      uniform vec2 fortuneLoadRange;
       uniform bool fortuneDecodeVideo;
       uniform bool fortuneSidesOnly;
       vec3 fortuneEdgeSample(bool side, float edge, float inset, float along) {
@@ -318,6 +324,24 @@ export function createLoungeTableProps(THREE, table, surfaceY) {
             printColor = toneMapping(printColor);
           #endif
           outgoingLight = mix(outgoingLight,printColor,fortuneStrength);
+        }
+      }
+      if(fortuneLoadRange.x >= 0.0){
+        // UVs follow the curvature of the left page. Measure both axes in page
+        // heights so the rounded ends and edge softness stay consistent in VR.
+        vec2 pen = (vMapUv-vec2(.5,.076))*vec2(${leafAspect.toFixed(6)},1.);
+        float halfLine = .218*${leafAspect.toFixed(6)};
+        float stroke = length(vec2(max(abs(pen.x)-halfLine,0.),pen.y));
+        float aa = max(fwidth(stroke),.0003);
+        float rim = 1.-smoothstep(.006-aa,.006+aa,stroke);
+        float track = 1.-smoothstep(.0045-aa,.0045+aa,stroke);
+        outgoingLight = mix(outgoingLight,vec3(.018,.021,.043),rim*.90);
+        outgoingLight = mix(outgoingLight,vec3(.28,.24,.23),track*.82);
+        if(fortuneLoadRange.y>fortuneLoadRange.x){
+          vec2 ink = (fortuneLoadRange*2.-1.)*halfLine;
+          float edge = length(vec2(pen.x-clamp(pen.x,ink.x,ink.y),pen.y));
+          float filled = 1.-smoothstep(.0045-aa,.0045+aa,edge);
+          outgoingLight = mix(outgoingLight,vec3(.96,.72,.41),filled);
         }
       }
       #include <opaque_fragment>`);
@@ -573,7 +597,7 @@ export function createLoungeTableProps(THREE, table, surfaceY) {
     return true;
   }
   return {
-    book,cup,prepareFortuneArt,prepareFortuneSpreadArt,setFortuneFilm,fortuneCompass:bearing,
+    book,cup,prepareFortuneArt,prepareFortuneSpreadArt,setFortuneFilm,setFortuneLoadRange,fortuneCompass:bearing,
     // Sample the settled sky face of the first turned sheet in book space.
     // Its fore-edge and gutter retain the real binding curvature under the film.
     fortuneVersoPoint(u,v,out){

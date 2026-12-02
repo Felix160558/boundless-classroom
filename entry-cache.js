@@ -1,3 +1,5 @@
+import {prepareNextFortune,resourceWorker} from './live/fortune-preload.js?v=folio-ready-105';
+
 const panel=document.getElementById('entry-cache');
 const status=document.getElementById('entry-cache-status');
 const progress=document.getElementById('entry-cache-progress');
@@ -7,14 +9,6 @@ const labels={
   reservation:'Opening the common room',
   avatars:'Unpacking the avatars',
 };
-
-function within(promise,milliseconds,fallback){
-  let timer;
-  return Promise.race([
-    promise,
-    new Promise(resolve=>{timer=setTimeout(resolve,milliseconds,fallback);}),
-  ]).finally(()=>clearTimeout(timer));
-}
 
 function showResult(failed){
   if(!panel)return;
@@ -33,41 +27,52 @@ function showResult(failed){
 }
 
 async function prepare(){
-  try{
-    if(!('serviceWorker' in navigator)||!('caches' in globalThis)||!isSecureContext){
-      if(panel)panel.hidden=true;
-      return;
-    }
-    if(panel)panel.hidden=false;
-    const workers=navigator.serviceWorker;
-    const url=new URL('./resource-cache-worker.js',import.meta.url);
-    const scope=new URL('./',url).href;
-    const registration=await within(workers.register(url,{scope,updateViaCache:'none'}),12000,null);
-    const ready=registration&&(registration.active?registration:await within(workers.ready,12000,null));
-    const worker=ready?.active;
-    if(!worker||worker.scriptURL!==url.href){showResult(true);return;}
+  // Navigation and the Draw controls stay available throughout both transfers.
+  const draw=prepareNextFortune();
+  const staticFiles={loaded:0,total:0,done:false,failed:false,group:null};
+  let finished=false,previous=0;
+  if(panel)panel.hidden=false;
 
+  function render(){
+    if(!panel||finished)return;
+    const media=draw.stats();
+    if(staticFiles.done&&media.done){
+      finished=true;showResult(staticFiles.failed||media.failed);return;
+    }
+    if(!staticFiles.done&&!staticFiles.total)return;
+    const bytes=staticFiles.total+media.total;
+    if(bytes){
+      const measured=Math.floor((staticFiles.loaded+media.loaded)/bytes*100);
+      const value=Math.min(99,Math.max(previous,measured));
+      if(!progress.hasAttribute('value')||value!==previous){
+        progress.value=value;percent.textContent=value+'%';
+      }
+      previous=value;
+    }
+    const label=staticFiles.done?'Preparing the draw':labels[staticFiles.group];
+    if(label&&status.textContent!==label)status.textContent=label;
+  }
+  const off=panel?draw.subscribe(render):null;
+  void draw.media.then(()=>off?.());
+  function finish(failed){
+    staticFiles.done=true;staticFiles.failed=Boolean(failed);staticFiles.loaded=staticFiles.total;render();
+  }
+  try{
+    const worker=await resourceWorker();
+    if(!worker){finish(true);return;}
     const channel=new MessageChannel();
     channel.port1.onmessage=({data})=>{
       if(data?.type==='complete'){
-        channel.port1.close();
-        showResult(Boolean(data.failed));
-        return;
+        channel.port1.close();finish(data.failed);return;
       }
-      if(!panel||data?.type!=='progress'||!(data.total>0))return;
-      const label=labels[data.group];
-      if(label&&status.textContent!==label)status.textContent=label;
-      const value=Math.max(0,Math.min(99,Math.floor(data.loaded/data.total*100)));
-      if(progress.value!==value||!progress.hasAttribute('value')){
-        progress.value=value;
-        percent.textContent=value+'%';
+      if(data?.type==='progress'&&data.total>0){
+        Object.assign(staticFiles,{loaded:data.loaded,total:data.total,group:data.group});
+        render();
       }
     };
-    channel.port1.onmessageerror=()=>{channel.port1.close();showResult(true);};
+    channel.port1.onmessageerror=()=>{channel.port1.close();finish(true);};
     worker.postMessage({type:'prepare-static-resources'},[channel.port2]);
-  }catch{
-    showResult(true);
-  }
+  }catch{finish(true);}
 }
 
 void prepare();

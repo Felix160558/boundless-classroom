@@ -1,6 +1,6 @@
 import * as THREE from '../three.module.min.js';
 import {createSpaceSky} from '../space-sky.js?v=medieval-lounge-40';
-import {createStationCabin} from '../live/station-cabin.js?v=frog-peer-74';
+import {createStationCabin} from '../live/station-cabin.js?v=folio-ready-105';
 import {SHARED_BOARD,SHARED_FLOOR} from '../live/shared-seating.js?v=trio-classroom-50';
 
 export function createClassroomPreview(scene,camera){

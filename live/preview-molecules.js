@@ -1,6 +1,6 @@
 import * as THREE from '../three.module.min.js';
 import {MOLECULE_CATALOG} from '../molecule-catalog.js?v=chemboard-library-103';
-import {createMoleculeStage} from '../molecule-lesson.js?v=chemboard-library-103';
+import {createMoleculeStage} from '../molecule-lesson.js?v=folio-ready-105';
 
 export const MAX_PREVIEW_MOLECULES = 4;
 
@@ -10,6 +10,7 @@ export function createPreviewMolecules(parent, {rig,onPose=()=>{},canRotate=()=>
   display.visible = false;
   parent.add(display);
   const models = new Map();
+  const hideTargets = [];
   const sources = new Map();
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const xAxis = new THREE.Vector3(1,0,0);
@@ -99,6 +100,7 @@ export function createPreviewMolecules(parent, {rig,onPose=()=>{},canRotate=()=>
       }
     }
     models.clear();
+    hideTargets.length=0;
     for (const [key,item] of requested) {
       const entry=retained.get(key)||build(item.id);
       if (item.rotation && !entry.heldBy && !entry.dragging) {
@@ -106,6 +108,8 @@ export function createPreviewMolecules(parent, {rig,onPose=()=>{},canRotate=()=>
         if (!retained.has(key)) entry.holder.quaternion.copy(entry.target);
       }
       models.set(key,entry);
+      const target=entry.stage.getTargets()[0];
+      if(target)hideTargets.push({key,object:target.object});
     }
     layout(surface);
   }
@@ -325,5 +329,5 @@ export function createPreviewMolecules(parent, {rig,onPose=()=>{},canRotate=()=>
     display.removeFromParent();
   }
 
-  return {layout,setModels,hitTest,rotate,finish,applyPose,update,attachXR,updateXR,dispose,get grabbing(){return [...sources.values()].some(state=>state.holding);}};
+  return {getTargets:()=>hideTargets,layout,setModels,hitTest,rotate,finish,applyPose,update,attachXR,updateXR,dispose,get grabbing(){return [...sources.values()].some(state=>state.holding);}};
 }

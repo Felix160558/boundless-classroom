@@ -1,5 +1,6 @@
-import {drawFortune,createFortunePlayback} from './fortune-media.js?v=fortune-book-92';
-import {createFortuneSpread} from './fortune-spread.js?v=fortune-original-101';
+import {createFortunePlayback} from './fortune-media.js?v=folio-ready-105';
+import {prepareNextFortune,takePreparedDraw} from './fortune-preload.js?v=folio-ready-105';
+import {createFortuneSpread} from './fortune-spread.js?v=folio-ready-105';
 import {createFortuneSound} from './fortune-sound.js?v=fortune-sound-94';
 
 const riseDuration=.66,landingDuration=1.04,fullTurn=2*Math.PI;
@@ -26,7 +27,7 @@ export function createFortuneReading(THREE,props,requestFrame) {
   let angle=0,age=0;
   const state={phase,angle,outcome:null,riseProgress:0,spinProgress:0,landingProgress:0,
     reducedMotion:false,aspect:1,fov:55,immersive:false,viewerPosition:null,viewerQuaternion:null,
-    preparingCompass:false,compassLoadFailed:false,holdFinalFrame:false};
+    preparingCompass:false,compassLoadFailed:false,holdFinalFrame:false,mediaProgress:null,mediaWaiting:false};
   const point=new THREE.Vector3(),unit=new THREE.Vector3(1,1,1);
   const grip=new THREE.Matrix4(),relative=new THREE.Matrix4(),desired=new THREE.Matrix4();
   const cardStart=new THREE.Vector3(),cardAt=new THREE.Vector3();
@@ -106,15 +107,17 @@ export function createFortuneReading(THREE,props,requestFrame) {
   }
   function landCard(){
     if(!pending?.ended||!pending.face)return;
-    const oldFace=face;
-    face=pending.face;saved=pending.result;pending=null;
+    const oldFace=face,round=pending;
+    face=round.face;saved=round.result;pending=null;
     art.setCard(face);oldFace?.dispose();
-    clearFilm();change(visible?'revealing':'result');
+    clearFilm();round.ticket.release();
+    change(visible?'revealing':'result');
+    prepareNextFortune();
   }
   function fetchFace(round){
-    if(round.fetching||round.face)return;
+    if(!round.cardSource||round.fetching||round.face)return;
     round.fetching=true;round.faceError=false;
-    loader.load(round.result.cardUrl,texture=>{
+    loader.load(round.cardSource,texture=>{
       if(pending!==round){texture.dispose();return;}
       texture.colorSpace=THREE.SRGBColorSpace;texture.anisotropy=4;
       round.face=texture;round.fetching=false;
@@ -128,8 +131,11 @@ export function createFortuneReading(THREE,props,requestFrame) {
   function startFilm(){
     if(!pending||!visible||pending.ended)return;
     sound.quiet();
-    change('loading');
-    void player.play();
+    pending.waiting=true;
+    if(!pending.movieReady)pending.transferWait=true;
+    // Keep the last decoded frame on the paper when returning to a running film.
+    change(pending.shown?'playing':'loading');
+    if(pending.movieReady)void player.play();
   }
   function ensure(){
     if(art)return;
@@ -137,7 +143,11 @@ export function createFortuneReading(THREE,props,requestFrame) {
     player=createFortunePlayback({
       onPlaying(result){
         if(!visible||result!==pending?.result)return;
+        pending.shown=true;pending.waiting=false;
         if(phase!=='playing')change('playing');
+      },
+      onBuffering(result){
+        if(visible&&result===pending?.result){pending.waiting=true;requestFrame();}
       },
       onEnded(result){
         if(result!==pending?.result)return;
@@ -151,7 +161,7 @@ export function createFortuneReading(THREE,props,requestFrame) {
   }
   function spin(speed){
     if(!visible||phase!=='ready'||pending)return;
-    const result=drawFortune();
+    const ticket=takePreparedDraw(),result=ticket.result;
     const direction=Math.sign(speed)||1;
     const strength=THREE.MathUtils.clamp((Math.abs(speed)-2)/9,0,1);
     const turns=4+Math.round(strength*2);
@@ -161,21 +171,37 @@ export function createFortuneReading(THREE,props,requestFrame) {
     const travel=direction*(turns*fullTurn+bearingOffset);
     const shortTravel=direction*(bearingOffset>Math.PI?bearingOffset-fullTurn:bearingOffset);
     const motion={from:angle,travel,shortTravel,duration:2.35+.29*strength,reduced:state.reducedMotion};
-    const round={result,motion,face:null,fetching:false,faceError:false,ended:false,omenPlayed:false};
+    const round={ticket,result,motion,face:null,fetching:false,faceError:false,ended:false,omenPlayed:false,
+      movieReady:false,cardSource:null,waiting:false,shown:false,transferWait:false};
     pending=round;
     change('spinning');
     sound.flick(Math.abs(speed));
-    player.prepare(result);
-    // Invoked in the releasing input event, before the dial finishes turning.
-    void player.prime();
-    filmTexture=new THREE.VideoTexture(player.video);
-    filmTexture.colorSpace=THREE.SRGBColorSpace;
-    art.setVideo(filmTexture,result.aspect);
-    fetchFace(round);
+    function attachMovie(url){
+      if(pending!==round||round.movieReady)return;
+      round.movieReady=true;
+      player.prepare(result,url);
+      filmTexture=new THREE.VideoTexture(player.video);
+      filmTexture.colorSpace=THREE.SRGBColorSpace;
+      art.setVideo(filmTexture,result.aspect);
+      if(!visible)return;
+      if(phase==='loading')void player.play();
+      else if(phase==='spinning')void player.prime();
+    }
+    function attachCard(url){
+      if(pending!==round)return;
+      round.cardSource=url;fetchFace(round);
+    }
+    // A warm movie is primed inside the releasing gesture. When early, join
+    // the exact same transfer: no second fetch and no new outcome.
+    const playable=ticket.readyMovie||ticket.readyPlayback;
+    if(playable)attachMovie(playable);
+    else void ticket.playback.then(attachMovie,()=>attachMovie(result.movieUrl));
+    if(ticket.readyCard)attachCard(ticket.readyCard);
+    else void ticket.card.then(attachCard,()=>attachCard(result.cardUrl));
   }
   function retry(){
     if(!pending)return;
-    if(pending.ended){change('loading');fetchFace(pending);}
+    if(pending.ended){pending.cardSource=pending.result.cardUrl;change('loading');fetchFace(pending);}
     else startFilm();
   }
   function setVisible(on){
@@ -186,7 +212,10 @@ export function createFortuneReading(THREE,props,requestFrame) {
       art.setVisible(true);
       if(pending){
         if(phase==='loading'||phase==='playing')startFilm();
-      }else change(saved?'result':'cover');
+      }else{
+        prepareNextFortune();
+        change(saved?'result':'cover');
+      }
     }else{
       preparing=null;compassLoadFailed=false;
       if(held)release(held.owner,true);
@@ -321,6 +350,20 @@ export function createFortuneReading(THREE,props,requestFrame) {
     }
     state.phase=phase;state.angle=angle;state.outcome=pending?.result.id??null;
     state.holdFinalFrame=Boolean(pending?.ended);
+    state.mediaWaiting=Boolean(pending&&(phase==='loading'||(phase==='playing'&&pending.waiting)));
+    state.mediaProgress=null;
+    if(state.mediaWaiting){
+      if(pending.ended){
+        // The last frame stays visible while the print finishes decoding.
+        // DOM image decoding exposes no byte count once a source is attached.
+        if(!pending.cardSource)state.mediaProgress=pending.ticket.progress();
+      }
+      else if(pending.transferWait&&!pending.shown){
+        // If the reader arrived early, the bar spans download and decoder warmup.
+        // Once the film starts, a later stall shows just the playable buffer.
+        state.mediaProgress=pending.movieReady ? .9+.1*player.bufferProgress() : .9*pending.ticket.progress();
+      }else state.mediaProgress=player.bufferProgress();
+    }
     state.preparingCompass=Boolean(preparing);state.compassLoadFailed=compassLoadFailed;
     state.spinProgress=phase==='spinning'?spinProgress:0;
     state.riseProgress=phase==='rising'?Math.min(1,age/riseTime):0;
@@ -337,7 +380,7 @@ export function createFortuneReading(THREE,props,requestFrame) {
   }
   function keyLabel(){
     if(!visible)return '';
-    if(preparing)return 'Preparing compass…';
+    if(preparing)return '';
     if(compassLoadFailed)return 'Retry compass';
     switch(phase){
       case 'cover':return 'Raise the compass from the star eye';

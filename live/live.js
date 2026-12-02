@@ -4,10 +4,10 @@ import {MOLECULE_CATALOG} from '../molecule-catalog.js?v=chemboard-library-103';
 import {createRoomCast} from './room-cast.js?v=station-room-38';
 import {createRoomPointer} from './room-pointer.js?v=station-room-38';
 import {mountAppointment} from './appointment.js?v=medieval-lounge-40';
-import {mountRoomInvitation, roomCodeFromURL, roomServiceOrigin} from './room-invitation.js?v=chemboard-library-103';
-import {stationView} from './room-sky.js?v=chemboard-library-103';
-import {paintBoardStroke} from './xr-board-ink.js?v=shared-ink-77';
-import {createPreviewRoom, isPagesPreview, PREVIEW_NOTICE} from './preview-room.js?v=chemboard-library-103';
+import {mountRoomInvitation, roomCodeFromURL, roomServiceOrigin} from './room-invitation.js?v=folio-ready-105';
+import {stationView} from './room-sky.js?v=folio-ready-105';
+import {paintBoardStroke} from './xr-board-ink.js?v=folio-ready-105';
+import {createPreviewRoom, isPagesPreview, PREVIEW_NOTICE} from './preview-room.js?v=folio-ready-105';
 import {avatarPreference} from './avatar-preference.js?v=frog-seat-61';
 
 import {lookupBoardMolecule, recognizeBoardMolecule, selectCircledInk, strokesAtEraser} from './board-chemistry.js?v=chemboard-library-103';
@@ -41,7 +41,7 @@ const errors = {
   invalid_molecule:'This molecule is unavailable.',
   invalid_chemistry:'Circle one formula or name at a time.',
   missing_stroke:'Some of that ink was erased. Write and circle it again.',
-  chemistry_full:'Erase one of the three labels to make room for another model.',
+  chemistry_full:'Hide a model to show another.',
   ink_already_linked:'That ink already has a model.',
   teacher_required:'The teacher controls this tool.',
   host_key_required:'This teacher access key was not accepted.',
@@ -53,7 +53,7 @@ const capturing = {audio:false,video:false};
 let stroke = null, pointerId = null, penColor = '#243447';
 let eraser = false, erasePath = null, inkTarget = null, inkRevision = 0, chemistry = [];
 let inkNoteUntil = 0, xrDraft = null;
-const pendingPoses=new Map();
+const pendingPoses=new Map(), hidingModels=new Set();
 let poseTimer=null, sendingPose=false;
 let online = false, clearBusy = false, uploadQueue = Promise.resolve(), pendingWrites = 0;
 let frame = null;
@@ -124,7 +124,7 @@ function roomPublisher(route, onSaved = () => {}, onFailure = boardText, interva
 const sendMolecule = roomPublisher('molecule', result => {
   confirmedMolecule = result.molecule;
 }, (note, attempted) => {
-  if (currentMolecule === attempted) showMolecule(confirmedMolecule);
+  if (currentMolecule === attempted || (!attempted.id && !currentMolecule)) showMolecule(confirmedMolecule);
   boardText(note);
 });
 const sendPointer = roomPublisher('pointer');
@@ -161,7 +161,7 @@ function showMolecule(state) {
   currentMolecule = state?.id && Object.hasOwn(MOLECULE_CATALOG,state.id) ? state : null;
   moleculePicker.value = currentMolecule?.id ?? '';
   if (currentMolecule && !stationView.ready && !moleculeLoad) {
-    moleculeLoad = import('./room-molecule.js?v=chemboard-library-103').then(({createRoomMolecule}) => {
+    moleculeLoad = import('./room-molecule.js?v=folio-ready-105').then(({createRoomMolecule}) => {
       moleculeRenderer = createRoomMolecule($('molecule-viewport'), {
         onRotate:next => {
           currentMolecule = next;
@@ -183,6 +183,27 @@ function showMolecule(state) {
   renderMolecule();
 }
 workspace.addEventListener('station-ready',renderMolecule);
+
+workspace.addEventListener('room-hide-model',event=>{
+  if (!stationView.inkAllowed()) return;
+  const {key,selectedId}=event.detail;
+  if (selectedId) {
+    if (session.role!=='teacher' || currentMolecule?.id!==selectedId) return;
+    const next={id:null,yaw:0,pitch:0};
+    showMolecule(next);
+    void sendMolecule(next);
+  } else if (!hidingModels.has(key) && chemistry.some(entry=>entry.key===key)) {
+    const g=generation,epoch=board.epoch;
+    hidingModels.add(key);
+    renderChemistry();
+    void queueBoard({hideModel:key}).then(saved=>{
+      if (g!==generation || epoch!==board.epoch) return;
+      hidingModels.delete(key);
+      if (saved) updateChemistry(chemistry.filter(entry=>entry.key!==key));
+      else renderChemistry();
+    });
+  }
+});
 
 moleculePicker.addEventListener('change', () => {
   if (session?.role !== 'teacher' || !online) {
@@ -293,9 +314,14 @@ function cancelStroke() {
   if (active !== null && workspace.hasPointerCapture(active)) workspace.releasePointerCapture(active);
   render();
 }
+function renderChemistry() {
+  const visible=hidingModels.size?chemistry.filter(entry=>!hidingModels.has(entry.key)):chemistry;
+  workspace.dispatchEvent(new CustomEvent('room-board-chemistry',{detail:visible}));
+}
 function updateChemistry(entries) {
   chemistry = entries;
-  workspace.dispatchEvent(new CustomEvent('room-board-chemistry',{detail:entries}));
+  for (const key of hidingModels) if (!entries.some(entry=>entry.key===key)) hidingModels.delete(key);
+  renderChemistry();
 }
 function scheduleChemistryPose(delay=70) {
   if (poseTimer!==null || sendingPose || !pendingPoses.size || !online) return;
@@ -870,6 +896,10 @@ function applyEvent(event) {
   }
   else if(event.type==='board-chemistry' && event.epoch===board.epoch && !chemistry.some(item=>item.key===event.chemistry.key)) {
     updateChemistry([...chemistry,event.chemistry]);
+  }
+  else if(event.type==='board-hide-model' && event.epoch===board.epoch) {
+    pendingPoses.delete(event.key);
+    updateChemistry(chemistry.filter(entry=>entry.key!==event.key));
   }
   else if(event.type==='chemistry-pose' && event.epoch===board.epoch) {
     if (chemistry.some(item=>item.key===event.key)) {

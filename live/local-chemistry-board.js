@@ -50,6 +50,13 @@ export function createLocalChemistryBoard({onChange=()=>{},onNotice=()=>{}}={}){
     publish();
     return target.revision===revision?notify('added',text,ids):{code:'cancelled'};
   }
+  function hideModel(key){
+    const remaining=models.filter(model=>model.key!==key);
+    if(remaining.length===models.length)return false;
+    models=remaining;
+    publish();
+    return true;
+  }
   function selectFormula(text){
     if(!pending)return notify('no_selection');
     return addModel(pending,lookupBoardMolecule(text));
@@ -93,7 +100,7 @@ export function createLocalChemistryBoard({onChange=()=>{},onNotice=()=>{}}={}){
     return {code:'stroke'};
   }
 
-  return {applyStroke,selectFormula,cancel,clear,
+  return {applyStroke,selectFormula,hideModel,cancel,clear,
     get strokes(){return [...strokes.values()];},
     get models(){return [...models];}};
 }

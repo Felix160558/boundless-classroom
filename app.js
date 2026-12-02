@@ -77,6 +77,7 @@ function syncBoard({waitForNarration=false}={}){
   else space?.setBoard('Stay curious.',currentMode==='vr'?'The universe is your classroom.':'Every question is a beginning.');
 }
 const defaultSceneDescription=$('#universe').getAttribute('aria-label');
+const seatedSceneDescription='你坐在课桌前，面前是猫老师与白板。拖动或使用方向键环视，低头可以看见自己的身体和双手。';
 const studentAvatarMenu=$('#student-avatar-menu');
 const studentAvatarButtons=[...studentAvatarMenu.querySelectorAll('[data-avatar]')];
 function showStudentAvatarChoice(){
@@ -124,7 +125,6 @@ function updateMode(){
   studentAvatarMenu.hidden=currentMode!=='vr';
   if(studentAvatarMenu.hidden)studentAvatarMenu.open=false;
   space?.setMode(currentMode);
-  $('#universe').setAttribute('aria-label',currentMode==='vr'?'你坐在课桌前，面前是猫老师与白板。拖动或使用方向键环视，低头可以看见自己的身体和双手。':defaultSceneDescription);
   $('#back-home').lastChild.textContent=currentMode==='vr'?' 离开教室':' 返回太空';
   syncMolecularScene();
   syncBoard();
@@ -263,7 +263,7 @@ function syncMolecularScene(){
   if(active&&currentMode!=='home'){
     const names=molecularScene.ids.map(id=>MOLECULE_CATALOG[id]?.name||id).join('、');
     $('#universe').setAttribute('aria-label','猫老师面前展示着'+names+'的三维模型。拖动模型观察；普通课堂中可聚焦此区域后用方向键旋转。');
-  }else if(currentMode==='classroom')$('#universe').setAttribute('aria-label',defaultSceneDescription);
+  }else $('#universe').setAttribute('aria-label',currentMode==='vr'?seatedSceneDescription:defaultSceneDescription);
 }
 function sceneNotes(){
   const models=molecularScene.ids.map(id=>MOLECULE_CATALOG[id]).filter(Boolean);
@@ -971,7 +971,7 @@ function fallback(message){
 const sceneStartupTimer=setTimeout(()=>{
   if(!space)fallback('三维教室资源载入较慢，可刷新重试。仍可使用文字课堂和真人教室。');
 },45000);
-import('./space-scene.js?v=chemboard-library-103').then(async({createSpace})=>{
+import('./space-scene.js?v=folio-ready-105').then(async({createSpace})=>{
   clearTimeout(sceneStartupTimer);
   space=createSpace($('#universe'),(state,detail)=>{
     if(state==='ready'){
@@ -1000,6 +1000,12 @@ import('./space-scene.js?v=chemboard-library-103').then(async({createSpace})=>{
     }
     if(state==='lost')fallback('3D 画面暂时中断。请刷新恢复，仍可使用文字课堂和真人教室。');
     if(state==='restored'){document.body.classList.remove('fallback');$('#fallback-note').hidden=true;}
+    if(state==='hide-molecule'&&molecularScene.ids.includes(detail)){
+      const ids=molecularScene.ids.filter(id=>id!==detail);
+      molecularScene={ids,dipole:Boolean(ids.length&&molecularScene.dipole)};
+      modelOffer=null;
+      syncMolecularScene();
+    }
     if(state==='vr-voice-toggle')toggleVRConversation();
     if(state==='vr-voice-interaction')wakeVRAudio();
     if(state==='xr-visibility')syncXRVoiceVisibility(detail);

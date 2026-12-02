@@ -1,5 +1,5 @@
 import * as THREE from '../three.module.min.js';
-import {createMoleculeStage} from '../molecule-lesson.js?v=chemboard-library-103';
+import {createMoleculeStage} from '../molecule-lesson.js?v=folio-ready-105';
 import {seatPose,SHARED_SEATS,SHARED_FLOOR,FURNITURE_INSET} from './shared-seating.js?v=trio-classroom-50';
 import {createClassroomChair} from './classroom-chair.js?v=student-avatar-49';
 
@@ -357,6 +357,6 @@ export function createStationCabin(scene, {board, localVideo, remoteVideo, proje
     if (activeModel) models.update(time/1000,elapsed);
   }
 
-  return {group,layout,setModel,update,boardPoint,hitModel,setPointer,
+  return {group,layout,setModel,update,boardPoint,hitModel,setPointer,modelTargets:()=>models.getTargets(),
     boardSurface:()=>surface && {...surface,z:-BOARD_DEPTH}};
 }

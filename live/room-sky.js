@@ -1,15 +1,17 @@
 import * as THREE from '../three.module.min.js';
 import {createSpaceSky} from '../space-sky.js?v=medieval-lounge-40';
-import {BOARD_DEPTH, createStationCabin} from './station-cabin.js?v=chemboard-library-103';
-import {createCastleLounge} from './castle-lounge.js?v=fortune-star-eye-99';
+import {BOARD_DEPTH, createStationCabin} from './station-cabin.js?v=folio-ready-105';
+import {createCastleLounge} from './castle-lounge.js?v=folio-ready-105';
 import {createLoungeBookFlight} from './lounge-book-flight.js?v=fortune-leaf-95';
 import {createLoungeStarTouch} from './lounge-star-touch.js?v=summoned-book-91';
-import {createFortuneReading} from './fortune-reading.js?v=fortune-original-101';
+import {createFortuneReading} from './fortune-reading.js?v=folio-ready-105';
 import {createLoungeMirror} from './lounge-mirror.js?v=lounge-craft-88';
 import {createLoungeMirrorAvatar} from './lounge-mirror-avatar.js?v=lounge-craft-88';
 
-import {createPreviewMolecules} from './preview-molecules.js?v=chemboard-library-103';
-import {createPointerBoardInk,createXRBoardInk} from './xr-board-ink.js?v=shared-ink-77';
+import {createPreviewMolecules} from './preview-molecules.js?v=folio-ready-105';
+import {createMoleculeHide} from './molecule-hide.js?v=folio-ready-105';
+import {createXRMoleculeHide} from './xr-molecule-hide.js?v=folio-ready-105';
+import {createPointerBoardInk,createXRBoardInk} from './xr-board-ink.js?v=folio-ready-105';
 import {createXRRoomMovement} from './xr-room-movement.js?v=xr-ink-76';
 import {createLoungeXRInteraction} from './xr-lounge-props.js?v=fortune-flight-96';
 import {createSharedSeating, seatPose, seatedView, SHARED_BOARD, SHARED_FLOOR, FURNITURE_INSET,
@@ -122,9 +124,29 @@ function startStation() {
   const avatarMenu=createXRAvatarMenu(scene,rig,()=>renderer.xr.getReferenceSpace(),()=>avatarPreference.current,
     avatar=>workspace.dispatchEvent(new CustomEvent('room-avatar-choice',{detail:avatar})),
     {unlocked:()=>avatarPreference.unlocked});
-  const chemistry=createPreviewMolecules(cabin.group,{rig,canRotate,boardReach:true,blocksInput:source=>xrInk.owns(source),onPose:(key,rotation,final=false)=>{
+  const chemistry=createPreviewMolecules(cabin.group,{rig,canRotate,boardReach:true,blocksInput:source=>xrInk.owns(source)||xrModelHide.owns(source),onPose:(key,rotation,final=false)=>{
     workspace.dispatchEvent(new CustomEvent('room-chemistry-pose',{detail:{key,rotation,final}}));
   }});
+  const hideTargets=[];
+  const modelHide=createMoleculeHide(cabin.group,{
+    getTargets:()=>hideTargets,
+    canHide:key=>canRotate()&&(!key.startsWith('selected:')||roomRole==='teacher'),
+    onHide:key=>{
+      const detail=key.startsWith('selected:')?{selectedId:key.slice(9)}:{key};
+      workspace.dispatchEvent(new CustomEvent('room-hide-model',{detail}));
+    },
+  });
+  const xrModelHide=createXRMoleculeHide(modelHide,{
+    rig,enabled:()=>inClassroom()&&canRotate()&&hideTargets.length>0,
+    blocked:(source,ray)=>xrInk.owns(source)||chemistry.grabbing||Boolean(avatarMenu.hitTest(ray)),
+  });
+  function refreshHideTargets(){
+    const next=cabin.modelTargets().map(target=>({...target,key:'selected:'+target.key}));
+    next.push(...chemistry.getTargets());
+    if (hideTargets.length===next.length && hideTargets.every((t,i)=>t.key===next[i].key&&t.object===next[i].object)) return;
+    modelHide.reset();
+    hideTargets.splice(0,hideTargets.length,...next);
+  }
   const lounge=createCastleLounge(scene);
   const flight=createLoungeBookFlight(THREE,lounge.tableProps);
   const star=createLoungeStarTouch(THREE,scene);
@@ -201,7 +223,7 @@ function startStation() {
     workspace.dispatchEvent(new CustomEvent('room-xr-ink-commit',{detail}));
   }
   const xrInk=createXRBoardInk(scene,{
-    rig,getSurface:()=>cabin.boardSurface(),canWrite:()=>inClassroom()&&stationView.inkAllowed(),
+    rig,blocksInput:source=>xrModelHide.owns(source),getSurface:()=>cabin.boardSurface(),canWrite:()=>inClassroom()&&stationView.inkAllowed(),
     onDraft:drawInk,onStroke:(points,style)=>finishInk(points,style,true),
   });
   const pointerInk=createPointerBoardInk(container,{
@@ -423,6 +445,7 @@ function startStation() {
     rig.rotation.set(0,0,0);
     xrAlign=false;
     xrEyeAnchor=null;xrWalking=false;
+    xrModelHide.attach(null);modelHide.reset();
     movement.reset();loungeXR.attach(null);xrInk.attach(null);pointerInk.clear();
     localBody.resetInput();
     avatarMenu.attach(null);
@@ -464,7 +487,7 @@ function startStation() {
       xrSession=session;
       resetXRSeat();
       const onXRVisibility=()=>{
-        if(session.visibilityState!=='visible')hideFortune();
+        if(session.visibilityState!=='visible'){hideFortune();modelHide.reset();}
         needsFrame=true;
       };
       session.addEventListener('visibilitychange',onXRVisibility);
@@ -480,6 +503,7 @@ function startStation() {
         xrReferenceSpace=renderer.xr.getReferenceSpace();
         xrReferenceSpace?.addEventListener('reset',resetXRSeat);
         if (inClassroom()) {
+          xrModelHide.attach(session);
           xrInk.attach(session);
           chemistry.attachXR(session);
           avatarMenu.attach(session,viewerSeat());
@@ -679,6 +703,42 @@ function startStation() {
       });
     }
   }
+  function bindHidePointer(surface,immersiveOnly) {
+    const source='pointer';
+    let press=null;
+    const available=event=>!xrSession&&preview===immersiveOnly&&inClassroom()&&hideTargets.length>0&&canRotate()&&
+      !event.target.closest('button,a,input,select,textarea,summary,details,dialog,.tool-panel');
+    surface.addEventListener('pointermove',event=>{
+      if (press?.id===event.pointerId) {
+        if (Math.hypot(event.clientX-press.x,event.clientY-press.y)>9) press.cancelled=true;
+        return;
+      }
+      if (event.buttons) return;
+      if (!available(event)) {modelHide.clear(source);return;}
+      modelHide.hover(rayAt(event),source,camera);
+    });
+    surface.addEventListener('pointerdown',event=>{
+      if (press||event.button!==0||!available(event)) return;
+      if (modelHide.hover(rayAt(event),source,camera)!=='button') return;
+      press={id:event.pointerId,x:event.clientX,y:event.clientY,cancelled:false};
+      surface.setPointerCapture(event.pointerId);
+      event.preventDefault();event.stopImmediatePropagation();
+    },true);
+    const release=event=>{
+      if (press?.id!==event.pointerId) return;
+      const confirmed=event.type==='pointerup'&&!press.cancelled&&available(event);
+      press=null;
+      if (confirmed) modelHide.activate(rayAt(event),source,camera);
+      if (surface.hasPointerCapture(event.pointerId)) surface.releasePointerCapture(event.pointerId);
+      event.stopImmediatePropagation();
+      needsFrame=true;
+    };
+    for (const kind of ['pointerup','pointercancel','lostpointercapture']) surface.addEventListener(kind,release,true);
+    surface.addEventListener('pointerleave',event=>{if(event.pointerType!=='touch')modelHide.clear(source);});
+    surface.addEventListener('pointercancel',()=>modelHide.clear(source));
+  }
+  bindHidePointer(workspace,false);
+  bindHidePointer(container,true);
   bindLook(workspace,false);
   bindLook(lobby,false);
   bindLook(container,true);
@@ -710,14 +770,15 @@ function startStation() {
   window.addEventListener('pagehide',hideFortune);
   reduce.addEventListener('change',()=>{needsFrame=true;});
   workspace.addEventListener('room-molecule-change',event=>{
-    cabin.setModel(event.detail);needsFrame=true;
+    cabin.setModel(event.detail);refreshHideTargets();needsFrame=true;
   });
   workspace.addEventListener('room-board-chemistry',event=>{
-    chemistry.setModels(event.detail);needsFrame=true;
+    chemistry.setModels(event.detail);refreshHideTargets();needsFrame=true;
   });
   workspace.addEventListener('room-presence',event=>{
     const {role,seat=role,peers=[]}=event.detail;
     if (roomRole!==role || roomSeat!==seat) {
+      modelHide.reset();
       roomRole=role;
       roomSeat=seat;
       if (xrSession) resetXRSeat();
@@ -735,6 +796,7 @@ function startStation() {
     if (!xrSession) pose();
   });
   new MutationObserver(()=>{
+    modelHide.reset();
     if (xrSession) void xrSession.end().catch(()=>{});
     if (preview) exitPreview();
     prepareAvatar();
@@ -812,6 +874,7 @@ function startStation() {
           xrWalking=false;
           syncLocalBody();
         }
+        xrModelHide.update(xrFrame,refSpace,renderer.xr.getCamera());
         xrInk.update(xrFrame,refSpace,elapsed);
       }
       if (usesAvatarView()) localBody.update(time/1000,{

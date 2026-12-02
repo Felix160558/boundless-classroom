@@ -70,7 +70,7 @@ export function createPointerBoardInk(element,{point,canWrite,onDraft,onStroke})
 }
 
 export function createXRBoardInk(parent, {rig, getSurface, canWrite=()=>true, onDraft, onStroke,
-  onFocus=()=>{}, onInteract=()=>{}, language='en'} = {}) {
+  onFocus=()=>{}, onInteract=()=>{}, blocksInput=()=>false, language='en'} = {}) {
   const tools = new THREE.Group();
   tools.visible = false;
   parent.add(tools);
@@ -205,7 +205,7 @@ export function createXRBoardInk(parent, {rig, getSurface, canWrite=()=>true, on
   }
 
   function triggerDown(event) {
-    if (!referenceSpace||!focused||!canWrite()||event.inputSource.hand) return;
+    if (!referenceSpace||!focused||!canWrite()||event.inputSource.hand||blocksInput(event.inputSource)) return;
     const surface=getSurface();if(!surface)return;
     rig.updateWorldMatrix(true,false);
     begin(event.inputSource,sample(event.frame,event.inputSource,referenceSpace,surface));
@@ -263,6 +263,7 @@ export function createXRBoardInk(parent, {rig, getSurface, canWrite=()=>true, on
     strip.position.set(surface.x,surface.y-surface.height/2-rail.offset,surface.z+.012);
     let shown=null, liveHit=null;
     for (const source of session.inputSources) {
+      if(source!==active&&blocksInput(source))continue;
       const hit=sample(frame,source,space,surface);
       if (source.hand) {
         const was=pinches.get(source)||false;

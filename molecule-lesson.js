@@ -7,7 +7,8 @@ import {MOLECULE_CATALOG} from './molecule-catalog.js?v=chemboard-library-103';
 export function createMoleculeStage(parent) {
   const group=new THREE.Group();group.name='Conversation molecular models';parent.add(group);
   const reduced=typeof matchMedia==='function'?matchMedia('(prefers-reduced-motion: reduce)'):{matches:false};
-  const resources=new Set(),objects=[],hitObjects=[];
+  const resources=new Set(),objects=[],hitObjects=[],hideTargets=[];
+  const noTargets=[];
   const up=new THREE.Vector3(0,1,0),forward=new THREE.Vector3(0,0,1);
   const palette={H:0xf1eee4,C:0x68737b,N:0x8198bf,O:0xb9665f,F:0x8ab9a2,Cl:0x80ae92,Br:0xa48169,I:0x9a88b2,S:0xc7b67c,P:0xc49a79,B:0xb8a091,Si:0x9fa9ad,Xe:0x79b7c3};
   const radii={H:.23,C:.34,N:.32,O:.32,F:.29,Cl:.41,Br:.44,I:.48,S:.39,P:.39,B:.34,Si:.40,Xe:.50};
@@ -66,7 +67,7 @@ export function createMoleculeStage(parent) {
     return vector=>new THREE.Vector3(vector.dot(x),vector.dot(y),vector.dot(z));
   }
   function destroyModels(){
-    group.clear();objects.length=hitObjects.length=0;for(const resource of resources)resource.dispose();resources.clear();
+    group.clear();objects.length=hitObjects.length=hideTargets.length=0;for(const resource of resources)resource.dispose();resources.clear();
   }
   function build(entry,slot,count){
     const holder=new THREE.Group(),turning=new THREE.Group(),body=new THREE.Group(),overlay=new THREE.Group();
@@ -100,6 +101,9 @@ export function createMoleculeStage(parent) {
     const captionY=extents.min.y-Math.max(...atomRadii)-.18;
     const displayFormula=String(entry.formula||entry.id).replace(/[0-9]/g,d=>'₀₁₂₃₄₅₆₇₈₉'[Number(d)]);
     label(displayFormula,new THREE.Vector3(0,captionY,.06),count===1?1.45:1.15,holder);
+    // Pick atoms and bonds only. Anchor the action below the fixed formula
+    // caption so turning the molecule cannot turn its control away.
+    hideTargets.push({key:entry.id,object:body,anchorObject:holder,anchor:new THREE.Vector3(0,captionY-.21,.08)});
     // Shape names belong on the whiteboard; leave the 3D model visually quiet.
     if(entry.dipole?.kind==='zero'){
       label('μ = 0',new THREE.Vector3(0,extents.max.y+.28,.08),.65,overlay,'#efd9b7',.19);
@@ -117,6 +121,7 @@ export function createMoleculeStage(parent) {
   group.visible=false;
   return {
     group,
+    getTargets(){return group.visible?hideTargets:noTargets;},
     teachingPoint(out,id){
       if(!group.visible||!objects.length)return false;
       if(id){
@@ -133,8 +138,18 @@ export function createMoleculeStage(parent) {
       const selected=[...new Set(Array.isArray(nextIds)?nextIds:[])].filter(id=>typeof id==='string'&&Object.hasOwn(MOLECULE_CATALOG,id)).slice(0,2);
       dipole=showDipole===true;
       if(selected.join('|')!==ids.join('|')){
-        destroyModels();ids=selected;activeModel=0;reveal=0;
+        const previous=new Map(ids.map((id,i)=>[id,objects[i]]));
+        if(!selected.some(id=>previous.has(id)))reveal=0;
+        destroyModels();ids=selected;activeModel=0;
         ids.forEach((id,index)=>build(MOLECULE_CATALOG[id],index,ids.length));
+        for(let i=0;i<ids.length;i++){
+          const prior=previous.get(ids[i]);
+          if(!prior)continue;
+          const current=objects[i];
+          current.yaw=prior.yaw;current.pitch=prior.pitch;
+          current.targetYaw=prior.targetYaw;current.targetPitch=prior.targetPitch;
+          current.turning.rotation.set(current.pitch,current.yaw,0);
+        }
       }
       group.visible=ids.length>0;
       return [...ids];

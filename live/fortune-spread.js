@@ -188,7 +188,7 @@ export function createFortuneSpread(THREE,props,onCardReturned){
     root.visible=visible=value;
     phase='';lift=0;poseLatched=false;preparingAge=0;retryVisible=false;fx.reset();
     holding=false;returning=-1;card.visible=shadow.visible=halo.visible=false;
-    filmOpacity=0;props.setFortuneFilm(null);
+    filmOpacity=0;props.setFortuneFilm(null);props.setFortuneLoadRange();
     if(value){void bindCover();dial.visible=false;caption.visible=false;}
   }
   function setCard(texture){
@@ -340,13 +340,19 @@ export function createFortuneSpread(THREE,props,onCardReturned){
     preparingAge=view.preparingCompass?preparingAge+dt:0;
     retryVisible=(phase==='cover'||phase==='result')&&!view.preparingCompass&&view.compassLoadFailed;
     if(retryVisible)legend('Tap the eye to retry');
-    else if(preparingAge>.6)legend('Preparing compass…');
     else if(phase==='blocked'||phase==='error')legend(phase==='blocked'?'Play film':'Retry');
     else if(phase==='ready')legend('Turn the needle');
-    else if(phase==='loading')legend('Opening film…');
     else legend('');
+    if(view.mediaWaiting&&Number.isFinite(view.mediaProgress)){
+      props.setFortuneLoadRange(0,clamp(view.mediaProgress,0,1));
+    }else if(view.mediaWaiting||preparingAge>.6){
+      // A travelling dash denotes an unknown total. Keep it still for readers
+      // who prefer reduced motion, and never invent a download percentage.
+      const start=reduced?.36:.36*(1-Math.cos(skyTime*3.1));
+      props.setFortuneLoadRange(start,start+.28);
+    }else props.setFortuneLoadRange();
     // Keep the operating hint clear of both the lower brass lip and its halo.
-    const aboveDial=phase==='ready'||phase==='loading';
+    const aboveDial=phase==='ready';
     caption.position.set(stamp.x,aboveDial ? .078 : -.093,.003);
     if(filmTexture&&(phase==='playing'||view.holdFinalFrame)){
       filmOpacity=reduced?1:Math.min(1,filmOpacity+dt/.32);

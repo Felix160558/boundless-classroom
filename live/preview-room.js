@@ -10,7 +10,7 @@ export function isPagesPreview(hostname) {
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(value);
 const validIds = values => Array.isArray(values) && values.length >= 1 && values.length <= 128 &&
   values.every(validId) && new Set(values).size === values.length;
-const operations = ['stroke','clear','erase','chemistry'];
+const operations = ['stroke','clear','erase','chemistry','hideModel'];
 
 // Null angles release the tracked pose so rendering can return to its idle motion.
 export function avatarState(data) {
@@ -56,6 +56,15 @@ export function strokesToErase(ids, hasStroke, fail) {
 
 export function unlinkErasedInk(entries, removed) {
   return entries.filter(entry=>!entry.strokes.some(id=>removed.has(id)));
+}
+
+// Removing a link keeps the original handwriting available to circle again.
+export function hideLinkedModel(entries,key,fail) {
+  if (!validId(key)) fail('invalid_chemistry');
+  const index=entries.findIndex(entry=>entry.key===key);
+  if (index<0) return false;
+  entries.splice(index,1);
+  return true;
 }
 
 export function updateChemistryPose(data, entries, epoch, fail) {
@@ -120,6 +129,10 @@ export function createPreviewRoom({onEvent = () => {}} = {}) {
             }
             chemistry = unlinkErasedInk(chemistry,removed);
             onEvent({type:'board-erase',epoch,erase:[...removed]});
+          }
+        } else if (operation==='hideModel') {
+          if (hideLinkedModel(chemistry,body.hideModel,fail)) {
+            onEvent({type:'board-hide-model',epoch,key:body.hideModel});
           }
         } else if (operation==='chemistry') {
           const entry = chemistryToAdd(body.chemistry,chemistry,id=>strokes.has(id),fail);

@@ -20,9 +20,19 @@ function percentile(nextByte){
   do {value=nextByte();} while(value>=200);
   return value%100;
 }
+// Restore an already sampled outcome, without consuming any randomness.
+// All URLs still point to the corresponding original print and film.
+const variantTiers={tongming:'great',luming:'great',houyu:'slow',yunchui:'slow',weihen:'slow'};
+for(const id of cautionCards)variantTiers[id]='caution';
+export function restoreFortune(id){
+  if(typeof id!=='string'||!Object.hasOwn(titles,id))return null;
+  const tier=variantTiers[id]||id,label=tiers.find(entry=>entry[0]===tier)[1];
+  return {id,tier,name:label+' · '+titles[id],aspect:.5,
+    cardUrl:new URL(id+'.png',mediaRoot).href,movieUrl:new URL(id+'.mp4',mediaRoot).href};
+}
 export function drawFortune(nextByte=randomByte){
   let roll=percentile(nextByte);
-  for(const [tier,label,weight] of tiers){
+  for(const [tier,,weight] of tiers){
     if(roll>=weight){roll-=weight;continue;}
     let id=tier;
     if(tier==='great')id=percentile(nextByte)<6?'luming':'tongming';
@@ -31,8 +41,7 @@ export function drawFortune(nextByte=randomByte){
       const variant=percentile(nextByte);
       id=variant<2?'yunchui':variant<4?'weihen':'houyu';
     }
-    return {id,tier,name:label+' · '+titles[id],aspect:.5,
-      cardUrl:new URL(id+'.png',mediaRoot).href,movieUrl:new URL(id+'.mp4',mediaRoot).href};
+    return restoreFortune(id);
   }
   throw new RangeError('Fortune tier weights must sum to 100.');
 }
@@ -49,9 +58,9 @@ export function createFortunePlayback({onPlaying,onEnded,onBlocked,onError,onBuf
   video.style.cssText='position:fixed;bottom:0;left:0;width:1px;height:1px;pointer-events:none;opacity:0.001';
   document.body.append(video);
 
-  let result=null,attempt=0,phase='idle',retryAt=0,disposed=false;
+  let result=null,source='',attempt=0,phase='idle',retryAt=0,disposed=false;
   const running=()=>phase==='starting'||phase==='playing'||phase==='waiting';
-  const current=()=>result!==null&&video.currentSrc===result.movieUrl;
+  const current=()=>result!==null&&video.currentSrc===source;
 
   function reportFailure(error){
     if(!running())return;
@@ -78,7 +87,7 @@ export function createFortunePlayback({onPlaying,onEnded,onBlocked,onError,onBuf
   }
   function failed(){
     // Some browsers leave currentSrc empty on early HTTP or decoder failure.
-    if(result&&video.error&&(current()||video.getAttribute('src')===result.movieUrl))reportFailure(video.error);
+    if(result&&video.error&&(current()||video.getAttribute('src')===source))reportFailure(video.error);
   }
   function restoreTime(){
     if(!current()||retryAt<=0)return;
@@ -88,11 +97,23 @@ export function createFortunePlayback({onPlaying,onEnded,onBlocked,onError,onBuf
   const listeners={playing,waiting:buffering,ended,error:failed,loadedmetadata:restoreTime};
   for(const [event,listener] of Object.entries(listeners))video.addEventListener(event,listener);
 
-  function prepare(next){
-    if(disposed||next===result)return;
-    attempt++;phase='ready';result=next;retryAt=0;
+  function prepare(next,url=next.movieUrl){
+    if(disposed||(next===result&&source===url))return;
+    attempt++;phase='ready';result=next;source=url;retryAt=0;
     video.pause();
-    video.preload='auto';video.src=next.movieUrl;video.load();
+    video.preload='auto';video.src=source;video.load();
+  }
+  function bufferProgress(){
+    if(!current()||!Number.isFinite(video.currentTime))return 0;
+    const at=video.currentTime;
+    const needed=Number.isFinite(video.duration)?Math.min(1,Math.max(.01,video.duration-at)):1;
+    const buffered=video.buffered;
+    for(let i=0;i<buffered.length;i++){
+      if(buffered.start(i)<=at+.02&&at<buffered.end(i)){
+        return Math.min(1,(buffered.end(i)-at)/needed);
+      }
+    }
+    return 0;
   }
   async function prime(){
     if(disposed||!result||phase!=='ready')return false;
@@ -114,7 +135,10 @@ export function createFortunePlayback({onPlaying,onEnded,onBlocked,onError,onBuf
     if(disposed||!result||phase==='ended')return false;
     if(phase==='playing')return true;
     const token=++attempt;
-    if(video.error)video.load();
+    if(video.error){
+      if(source!==result.movieUrl){source=result.movieUrl;video.src=source;}
+      video.load();
+    }
     phase='starting';
     try{
       await video.play();
@@ -130,10 +154,11 @@ export function createFortunePlayback({onPlaying,onEnded,onBlocked,onError,onBuf
   }
   function suspend(){
     if(!result||phase==='ended'||disposed)return;
+    if(current()&&running()&&video.ended){ended();return;}
     attempt++;phase='suspended';video.pause();
   }
   function clear(){
-    attempt++;phase='idle';result=null;retryAt=0;
+    attempt++;phase='idle';result=null;source='';retryAt=0;
     video.pause();video.preload='none';
     if(video.hasAttribute('src')){video.removeAttribute('src');video.load();}
   }
@@ -143,5 +168,5 @@ export function createFortunePlayback({onPlaying,onEnded,onBlocked,onError,onBuf
     for(const [event,listener] of Object.entries(listeners))video.removeEventListener(event,listener);
     clear();video.remove();
   }
-  return {video,prepare,prime,play,resume:play,suspend,clear,dispose};
+  return {video,prepare,prime,play,resume:play,suspend,clear,dispose,bufferProgress};
 }
