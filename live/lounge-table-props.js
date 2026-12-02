@@ -326,9 +326,34 @@ export function createLoungeTableProps(THREE, table, surfaceY) {
   const prints=[1,2,3].map(page=>material('#ffffff',{map:pageMap(page),roughness:.92,
     ...(page===1?{bumpMap:relief,bumpScale:.00070}:{})}));
   prints[1].toneMapped=false;
-  prints[1].customProgramCacheKey=()=>'fortune-starlight-ink-v2';
+  prints[1].customProgramCacheKey=()=>'fortune-star-eye-bearings-v1';
   prints[1].onBeforeCompile=shader=>{
-    shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>',starInk+'\n#include <opaque_fragment>');
+    shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>',`
+      ${starInk}
+      // Fine engraved bearings sit between the painted pupil ring and the
+      // original diamond pins. Keep the four rays and the heart of the eye clear.
+      vec2 iris = (vMapUv-vec2(${eye.u},${1-eye.v}))/vec2(.0765,.0587);
+      float r = length(iris);
+      vec2 footprint = fwidth(iris);
+      if (r > .99 && r < 1.21) {
+        const float stepAngle = .261799388; // 24 compass divisions
+        float index = floor(atan(iris.y,iris.x)/stepAngle+.5);
+        vec2 axis = vec2(cos(index*stepAngle),sin(index*stepAngle));
+        vec2 tangent = vec2(-axis.y,axis.x);
+        bool cardinal = mod(index,6.0)==0.0;
+        bool diagonal = mod(index,3.0)==0.0;
+        float start = cardinal ? 1.064 : 1.05;
+        float end = start+(cardinal ? .101 : (diagonal ? .072 : .047));
+        float along = dot(iris,axis);
+        float halfWidth = cardinal ? .013 : .009;
+        float side = abs(dot(iris,tangent));
+        vec2 aa = max(vec2(dot(footprint,abs(tangent)),dot(footprint,abs(axis))),vec2(.0001));
+        float stroke = clamp(.5+(halfWidth-side)/aa.x,0.0,1.0)*min(1.0,2.0*halfWidth/aa.x);
+        stroke *= clamp(.5+min(along-start,end-along)/aa.y,0.0,1.0);
+        vec3 gilt = vec3(.52,.31,.135);
+        outgoingLight = mix(outgoingLight,max(outgoingLight,gilt),stroke*(cardinal ? .50 : .33));
+      }
+      #include <opaque_fragment>`);
   };
   function applyFortunePrint(side,image){
     const finish=side==='recto'?prints[1]:skyPrint;
