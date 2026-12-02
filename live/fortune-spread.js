@@ -1,5 +1,5 @@
-import {createReferenceCompass} from './fortune-reference-compass.js?v=fortune-astral-97';
-import {createCompassEffects} from './fortune-compass-effects.js?v=fortune-compass-93';
+import {createReferenceCompass} from './fortune-reference-compass.js?v=fortune-original-101';
+import {createCompassEffects} from './fortune-compass-effects.js?v=fortune-front-100';
 
 // The spread and its input move with the book. A thrown card travels in room space.
 const halfTurn=Math.PI;
@@ -36,15 +36,43 @@ export function createFortuneSpread(THREE,props,onCardReturned){
     const item=new THREE.Mesh(geo,mat);item.name=name;parent.add(item);return item;
   }
   const reference=createReferenceCompass(THREE);
-  const {dial,pointerPivot,radius,restAngle}=reference;
+  const {dial,radius,restAngle}=reference;
   let textureReady=false,retryVisible=false;
   reference.ready.then(ok=>{textureReady=ok;});
   face.add(dial);
   const fx=createCompassEffects(THREE,dial);
   const stamp=props.fortuneCompass;
-  const readyCentre=new THREE.Vector3(stamp.x,.022,.046);
   const printCentre=new THREE.Vector3(stamp.x,stamp.y,stamp.z+.00024);
-  const smallScale=stamp.radius/radius,raisedScale=.092/radius;
+  const readyCentre=new THREE.Vector3(),haloCentre=new THREE.Vector3();
+  const smallScale=stamp.radius/radius,raisedScale=.083/radius;
+  const raisedPose=new THREE.Quaternion(),pageOrientation=new THREE.Quaternion();
+  const toReader=new THREE.Vector3(),dialNormal=new THREE.Vector3();
+  let poseLatched=false;
+  function alignRaisedDial(view){
+    readyCentre.copy(printCentre);readyCentre.z+=.032;
+    haloCentre.set(stamp.x,stamp.y-.091,printCentre.z+.0013);
+    raisedPose.identity();
+    if(!view.viewerPosition||!view.viewerQuaternion)return;
+    face.worldToLocal(toReader.copy(view.viewerPosition)).sub(printCentre);
+    if(toReader.z<=0)return;
+    face.getWorldQuaternion(pageOrientation).invert();
+    // The photograph already contains the complete perspective of the case.
+    // Capture one view-parallel plane at takeoff, shared by both eyes.
+    raisedPose.multiplyQuaternions(pageOrientation,view.viewerQuaternion);
+    const c=dialNormal.set(0,0,1).applyQuaternion(raisedPose).z;
+    const clearance=radius*raisedScale*Math.sqrt(Math.max(0,1-c*c))+.003;
+    const liftFraction=Math.min(.32,Math.max(.032,clearance)/toReader.z);
+    // Advancing down the eye-to-star ray keeps the flower rivet over the
+    // printed star even on the right-hand page, off centre in the viewport.
+    readyCentre.copy(printCentre).addScaledVector(toReader,liftFraction);
+    // Project a point just below the photographed lower lip onto the paper.
+    // The gold ring stays painted on the page when the reader subsequently leans.
+    haloCentre.set(0,-.091,0).applyQuaternion(raisedPose).add(readyCentre);
+    toReader.add(printCentre);
+    const drop=toReader.z-haloCentre.z;
+    if(drop>.001)haloCentre.sub(toReader).multiplyScalar((toReader.z-printCentre.z-.0013)/drop).add(toReader);
+    haloCentre.z=printCentre.z+.0013;
+  }
   const shadowCanvas=document.createElement('canvas');shadowCanvas.width=shadowCanvas.height=96;
   const shadowCtx=shadowCanvas.getContext('2d');
   const shade=shadowCtx.createRadialGradient(48,48,5,48,48,47);
@@ -158,7 +186,7 @@ export function createFortuneSpread(THREE,props,onCardReturned){
     if(value===visible)return;
     if(!value)for(const flight of throws)finishThrow(flight);
     root.visible=visible=value;
-    phase='';lift=0;preparingAge=0;retryVisible=false;fx.reset();
+    phase='';lift=0;poseLatched=false;preparingAge=0;retryVisible=false;fx.reset();
     holding=false;returning=-1;card.visible=shadow.visible=halo.visible=false;
     filmOpacity=0;props.setFortuneFilm(null);
     if(value){void bindCover();dial.visible=false;caption.visible=false;}
@@ -293,22 +321,22 @@ export function createFortuneSpread(THREE,props,onCardReturned){
     dial.visible=textureReady&&lift>.0001;
     shadow.visible=halo.visible=dial.visible;
     if(dial.visible){
+      if(!poseLatched){alignRaisedDial(view);poseLatched=true;}
       const scale=smallScale+(raisedScale-smallScale)*lift;
       dial.scale.setScalar(scale);
       dial.position.lerpVectors(printCentre,readyCentre,lift);
-      dial.position.z+=.009*Math.sin(halfTurn*lift);
-      dial.rotation.x=-.34*lift;
+      dial.quaternion.slerpQuaternions(identity,raisedPose,lift);
       shadow.scale.setScalar(scale);shadow.material.opacity=.64-.17*lift;
       shadow.position.set(dial.position.x+.003*lift,dial.position.y-.015*lift,printCentre.z+.001);
       halo.scale.setScalar(scale/raisedScale);
-      halo.position.set(dial.position.x,dial.position.y-.077*lift,printCentre.z+.0013);
+      halo.position.lerpVectors(printCentre,haloCentre,lift);
       haloMaterial.uniforms.strength.value=.79*lift*lift;
-      pointerPivot.rotation.z=-restAngle-(view.angle||0);
+      reference.setAngle(view.angle||0);
       if(phase==='spinning'){
-        fxState.id=view.outcome;fxState.progress=view.spinProgress;fxState.angle=-pointerPivot.rotation.z;
+        fxState.id=view.outcome;fxState.progress=view.spinProgress;fxState.angle=restAngle+(view.angle||0);
         fxState.reducedMotion=reduced;fx.update(dt,fxState);
       }
-    }
+    }else poseLatched=false;
     preparingAge=view.preparingCompass?preparingAge+dt:0;
     retryVisible=(phase==='cover'||phase==='result')&&!view.preparingCompass&&view.compassLoadFailed;
     if(retryVisible)legend('Tap the eye to retry');
@@ -317,7 +345,9 @@ export function createFortuneSpread(THREE,props,onCardReturned){
     else if(phase==='ready')legend('Turn the needle');
     else if(phase==='loading')legend('Opening film…');
     else legend('');
-    caption.position.set(stamp.x,-.093,.003);
+    // Keep the operating hint clear of both the lower brass lip and its halo.
+    const aboveDial=phase==='ready'||phase==='loading';
+    caption.position.set(stamp.x,aboveDial ? .078 : -.093,.003);
     if(filmTexture&&(phase==='playing'||view.holdFinalFrame)){
       filmOpacity=reduced?1:Math.min(1,filmOpacity+dt/.32);
       props.setFortuneFilm(filmTexture,filmAspect,smooth(filmOpacity));
@@ -371,7 +401,7 @@ export function createFortuneSpread(THREE,props,onCardReturned){
     const nearDial=near&&intersectPlane(dial,null,near,.065)&&Math.hypot(localHit.x,localHit.y)<radius*1.8;
     if(!nearDial&&!intersectPlane(dial,ray,null,0))return null;
     if(Math.hypot(localHit.x,localHit.y)<.003)return null;
-    return Math.atan2(localHit.x,localHit.y);
+    return reference.angleAtPoint(localHit.x,localHit.y);
   }
   function pickInput(ray,near){
     if(phase==='result'&&card.visible&&intersectPlane(card,ray,near,.036)&&
@@ -387,12 +417,8 @@ export function createFortuneSpread(THREE,props,onCardReturned){
         return resultAt('resume',face);
     }
     if(!dial.visible||!intersectPlane(dial,ray,near,.060))return null;
-    const distance=Math.hypot(localHit.x,localHit.y);
-    if(phase!=='ready'||distance>radius*1.17)return null;
-    // A wide invisible grip around the shaft includes the hub and both tips.
-    const angle=Math.atan2(localHit.x,localHit.y),relative=angle+pointerPivot.rotation.z;
-    if(distance>.025&&Math.abs(Math.sin(relative)*distance)>.023)return null;
-    result.angle=angle;
+    if(phase!=='ready'||!reference.hitsNeedle(localHit.x,localHit.y))return null;
+    result.angle=reference.angleAtPoint(localHit.x,localHit.y);
     return resultAt('needle',dial);
   }
   function pick(ray,near=null){
@@ -406,7 +432,7 @@ export function createFortuneSpread(THREE,props,onCardReturned){
     if(kind==='card'&&phase==='result'&&card.visible&&painted.map)return card.localToWorld(out.set(0,0,.001));
     if(kind==='resume'&&(phase==='blocked'||phase==='error'))return face.localToWorld(out.set(0,-.092,.009));
     if(kind==='redraw'&&(phase==='cover'||phase==='result'))return face.localToWorld(out.copy(printCentre));
-    if(kind==='needle'&&phase==='ready')return pointerPivot.localToWorld(out.set(0,.052,.005));
+    if(kind==='needle'&&phase==='ready')return dial.localToWorld(reference.needlePoint(out));
     return null;
   }
   return {setVisible,setCard,setVideo,prepareCompass,update,pick,angleAt,requestPoint,cardMatrix,holdCard,releaseCard,throwCard};

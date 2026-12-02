@@ -348,9 +348,10 @@ export function createCompassEffects(THREE,dial) {
     fade=smooth(.008,.14,progress)*(1-smooth(.27,.61,progress))*(reduced?.42:1);
     if(fade>.004){
       const a=pi*.5-angle, dx=cos(a), dy=sin(a);
-      stroke('silver',.047,.92,24,t=>point(t*.84*dx,t*.84*dy,.265+.04*t,t));
+      // Keep the release accent on the outer track. The metal needle itself
+      // carries its highlight, including while it turns under the spindle.
       if(!reduced)arc('silver',.82,a,.65+.52*sin(pi*progress),.26,.026,.035,.64);
-      glint(.66*dx,.66*dy,.32,.26,'pearl',.86);
+      glint(.82*dx,.82*dy,.04,.16,'pearl',.53);
     }
     fade=smooth(.40,.67,progress)*(1-smooth(.85,1,progress))*(reduced?.62:1);
     mist.update(MIST[id],fade,motion,reduced);

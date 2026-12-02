@@ -1,5 +1,5 @@
 import {drawFortune,createFortunePlayback} from './fortune-media.js?v=fortune-book-92';
-import {createFortuneSpread} from './fortune-spread.js?v=fortune-astral-97';
+import {createFortuneSpread} from './fortune-spread.js?v=fortune-original-101';
 import {createFortuneSound} from './fortune-sound.js?v=fortune-sound-94';
 
 const riseDuration=.66,landingDuration=1.04,fullTurn=2*Math.PI;

@@ -4,7 +4,7 @@ import {BOARD_DEPTH, createStationCabin} from './station-cabin.js?v=trio-classro
 import {createCastleLounge} from './castle-lounge.js?v=fortune-star-eye-99';
 import {createLoungeBookFlight} from './lounge-book-flight.js?v=fortune-leaf-95';
 import {createLoungeStarTouch} from './lounge-star-touch.js?v=summoned-book-91';
-import {createFortuneReading} from './fortune-reading.js?v=fortune-astral-97';
+import {createFortuneReading} from './fortune-reading.js?v=fortune-original-101';
 import {createLoungeMirror} from './lounge-mirror.js?v=lounge-craft-88';
 import {createLoungeMirrorAvatar} from './lounge-mirror-avatar.js?v=lounge-craft-88';
 
