@@ -177,11 +177,13 @@ function appendLayer(mesh, data, offset, count, face, kind, moved, vertexCount) 
     const at = offset + i * stride;
     const a = data.getUint32(at, true), b = data.getUint32(at + 4, true), c = data.getUint32(at + 8, true);
     if (Math.max(a, b, c) >= vertexCount) throw new Error('A teacher Gaussian anchor is outside the source mesh.');
+    if(!face && mesh.userData.pointHidesSplat?.(a,b,c))continue;
     (moved.some(set => set.has(a) || set.has(b) || set.has(c)) ? dynamic : fixed).push(at);
   }
   // Animated samples occupy the first contiguous range. Subsequent uploads do
   // not resend the fixed garment and facial regions.
   const ordered = dynamic.concat(fixed);
+  count=ordered.length;
   const moving = dynamic.length;
   const normal = new THREE.Vector3();
 

@@ -1,8 +1,11 @@
 import * as THREE from './three.module.min.js';
 import {prepareHeadMesh,bindHead,createTeacherPresence,TEACHER_WARM_SMILE_PEAK} from './cat-presence.js?v=smile-contour-82';
-import {createTeacherArm} from './cat-teacher-arm.js?v=teacher-gaussian-51';
+import {createTeacherArm} from './cat-teacher-arm.js?v=teacher-motion-59';
 import {attachTeacherAccessories} from './cat-teacher-accessories.js?v=teacher-face-53';
 import {repairTeacherSleeve} from './cat-teacher-sleeve.js?v=teacher-detail-52';
+
+import {createBoardPointMotion} from './cat-board-point.js';
+import {loadPointGeometry} from './cat-point-geometry.js';
 
 const VERSION='refined-cat-22';
 const TOPOLOGY_VERSION='fluid-cat-6';
@@ -492,7 +495,27 @@ export function createCatTeacher(onState=()=>{}) {
   let clock=0,inClassroom=false;
   let updateTail=()=>{},updateBreath=()=>{},updateAppearance=()=>{};
   let arm=null,speechMouth=null,speechEvent=null,headRig=null;
-  const presence=createTeacherPresence();
+  const presence=createTeacherPresence(), boardPoint=createBoardPointMotion();
+  const neutralBodyYaw=group.rotation.y;
+  const pointDirection=new THREE.Vector3();
+  let pointGeometry=null, queuedBoardPoint=null;
+  function cancelIndication(){
+    queuedBoardPoint=null;
+    boardPoint.cancel();
+  }
+  function resetPoint(){
+    queuedBoardPoint=null;boardPoint.reset();group.rotation.y=neutralBodyYaw;
+    pointGeometry?.set(0);
+  }
+  function aimPoint(target,kind){
+    const local=group.parent.worldToLocal(pointDirection.copy(target)).sub(group.position);
+    // The free paw reaches sideways. Place it in the target plane with the book held across the chest.
+    const sideTurn=Math.atan2(local.x,local.z)+Math.PI/2-neutralBodyYaw;
+    const turn=Math.atan2(Math.sin(sideTurn),Math.cos(sideTurn));
+    const modelCue=kind==='model';
+    boardPoint.aim(THREE.MathUtils.clamp(turn,-.92,.30)*(modelCue?.52:1),
+      THREE.MathUtils.clamp((1.76-local.y)*.14-.018,-.10,.12),modelCue?.25:1);
+  }
   const attentionPoint=new THREE.Vector3(),eyeCenter=new THREE.Vector3(0,1.8,0),lookDirection=new THREE.Vector3();
   let hasAttention=false;
   function lookAngles(target){
@@ -504,11 +527,20 @@ export function createCatTeacher(onState=()=>{}) {
     hasAttention=true;attentionPoint.copy(target);
     presence.setAttention(lookAngles(target));
   }
-  function indicate(target,duration){
-    if(!model||!inClassroom)return;
+  function indicate(target,duration,kind='board'){
+    if(!inClassroom)return;
+    if(kind==='board'&&!pointGeometry){
+      queuedBoardPoint={target:target.clone(),until:performance.now()+4000};
+      return;
+    }
+    if(!model)return;
+    if(pointGeometry){
+      if(!boardPoint.busy){aimPoint(target,kind);boardPoint.play();}
+      return;
+    }
     const angles=lookAngles(target);
     presence.setFocus({...angles,duration});
-    arm?.indicate?.({...angles,duration});
+    arm?.indicate({...angles,duration});
   }
   const meshList=node=>{const list=[];node.traverse(object=>{if(object.isMesh)list.push(object);});return list;};
   function react(kind='tap',direction=0){
@@ -520,6 +552,11 @@ export function createCatTeacher(onState=()=>{}) {
   }
   async function load(){
     onState('teacher-loading');
+    const pointAsset=loadPointGeometry().catch(error=>{
+        console.warn('The pointing gesture is unavailable.',error);
+        return null;
+      });
+
     const url=new URL('./cat-teacher.glb?v='+VERSION,import.meta.url).href;
     let cached=null;
     try{
@@ -578,15 +615,24 @@ export function createCatTeacher(onState=()=>{}) {
       }).catch(()=>{clearTimeout(tailTimer);onState('teacher-tail-error');});
       // The arm and chest write to the same stable buffer as the existing tail.
       // Bind splats only after the surface rig is installed.
-      const rigReady=tailReady.then(()=>{
+      const rigReady=Promise.all([tailReady,pointAsset]).then(([,asset])=>{
         arm=createTeacherArm(bodyMeshes[0]);
+        if(asset){
+          try{
+            pointGeometry=asset.install(bodyMeshes[0]);
+            const queued=queuedBoardPoint;queuedBoardPoint=null;
+            if(queued&&performance.now()<queued.until)indicate(queued.target,1.48,'board');
+          }
+          catch(error){console.warn('The pointing pose could not be fitted.',error);}
+        }
         updateBreath=createTeacherBreathing(bodyMeshes[0]);
-        if(speechEvent&&!speechEvent.paused&&performance.now()-speechEvent.startedAt<260)arm.setSpeech(speechEvent);
+        if(!pointGeometry)onState('teacher-point-error');
       });
-      Promise.all([rigReady,import('./teacher-gaussians.js?v=speech-rhythm-80')]).then(async([,{attachTeacherGaussians}])=>{
+      Promise.all([rigReady,import('./teacher-gaussians.js?v=board-point-106')]).then(async([,{attachTeacherGaussians}])=>{
         const appearance=await attachTeacherGaussians({body:bodyMeshes[0],face:faceMeshes[0]});
         updateAppearance=appearance.update;
         onState('teacher-gaussian-ready');
+        if(pointGeometry)onState('teacher-point-ready');
       }).catch(async error=>{
         console.warn('The animated teacher Gaussian layer is unavailable.',error);
         onState('teacher-gaussian-error');
@@ -594,6 +640,7 @@ export function createCatTeacher(onState=()=>{}) {
           const {attachFineFur}=await import('./cat-fur.js?v=speech-rhythm-80');
           updateAppearance=await attachFineFur(bodyMeshes[0],faceMeshes[0]);
         }catch(furError){console.warn('Teacher fine fur is unavailable.',furError);}
+        if(pointGeometry)onState('teacher-point-ready');
       });
       void storeModel(download.cache,url,download.stored);
       const first=pending||(inClassroom?{kind:'welcome',direction:0}:null);pending=null;
@@ -608,29 +655,37 @@ export function createCatTeacher(onState=()=>{}) {
     if(active&&!inClassroom)react('welcome');
     if(!active&&pending?.kind==='welcome')pending=null;
     inClassroom=active;
-    if(!active)setSpeech({type:'stop'});
+    if(!active){resetPoint();setSpeech({type:'stop'});}
   }
   function setSpeech(event){
     presence.setSpeech(event);
-    if(event.type==='start')speechEvent={type:'start',text:event.text,audioLevel:event.audioLevel,paused:false,startedAt:performance.now()};
+    if(event.type==='start')speechEvent={type:'start',text:event.text,audioLevel:event.audioLevel,paused:false};
     else if(event.type==='stop'||event.type==='interrupt')speechEvent=null;
     else if(event.type==='pause'&&speechEvent)speechEvent.paused=true;
     else if(event.type==='resume'){speechEvent=speechEvent||{type:'start'};speechEvent.paused=false;}
     speechMouth?.setSpeech(event);
     arm?.setSpeech(event);
+    if(event.type==='start'||event.type==='stop')queuedBoardPoint=null;
+    if(event.type==='interrupt'||event.type==='pause')cancelIndication();
   }
-  function update(dt,{reducedMotion=false,xr=false,time=null}={}){
+  function update(dt,{reducedMotion=false,xr=false,time=null,gestureDt=dt,preview=false}={}){
     if(!model)return;clock+=dt;
     const seconds=Number.isFinite(time)?time:clock;
     updateTail(seconds,reducedMotion);
     updateBreath(clock,dt,{reducedMotion,xr});
-    arm?.update(dt,{reducedMotion,xr});
+    if(reducedMotion&&!preview&&boardPoint.busy)resetPoint();
+    const pointPose=boardPoint.update(gestureDt);
+    group.rotation.y=neutralBodyYaw+pointPose.body;
+    if(pointGeometry)pointGeometry.set(pointPose.arm);
+    else arm?.update(dt,{reducedMotion,xr});
     const pose=presence.update(dt,{reducedMotion,xr});
     approach(smile,pose.smile,dt,.12);
     approach(left,pose.leftBlink,dt,.035);
     approach(right,pose.rightBlink,dt,.035);
     for(const {mesh,index} of morphs)mesh.morphTargetInfluences[index]=smile.value;
-    headRig.update(pose.pitch,pose.tilt,pose.yaw);
+    const mix=THREE.MathUtils.lerp,focus=pointPose.look;
+    headRig.update(mix(preview?0:pose.pitch,pointPose.pitch,focus),
+      mix(preview?0:pose.tilt,pointPose.tilt,focus),mix(preview?0:pose.yaw,pointPose.yaw,focus));
     speechMouth?.update(dt,reducedMotion,xr,smile.value);
     updateAppearance();
     const expression=THREE.MathUtils.clamp(smile.value/TEACHER_WARM_SMILE_PEAK,0,1);
@@ -645,8 +700,11 @@ export function createCatTeacher(onState=()=>{}) {
     return !precise||raycaster.intersectObjects([...bodyMeshes,...faceMeshes],false).length>0;
   }
   return {group,load,react,update,hitTest,setClassroomMode,setSpeech,setAttention,indicate,
+    resetPoint, preparePointPreview(turn){boardPoint.aim(turn,-.018,1);boardPoint.seek(0);},
+    playPointPreview(){boardPoint.play(true);},seekPointPreview:boardPoint.seek,
+    get pointTime(){return boardPoint.time;},
     setLearningState(state){
       presence.setState(state);
-      if(state==='listening'||state==='thinking')arm?.setSpeech({type:'interrupt'});
+      if(state==='listening'||state==='thinking'){cancelIndication();arm?.setSpeech({type:'interrupt'});}
     }};
 }

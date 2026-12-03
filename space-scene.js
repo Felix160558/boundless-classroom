@@ -1,5 +1,5 @@
 import * as THREE from './three.module.min.js';
-import {createCatTeacher} from './cat-teacher.js?v=resource-cache-83';
+import {createCatTeacher} from './cat-teacher.js?v=board-point-106';
 import {createMoleculeStage} from './molecule-lesson.js?v=folio-ready-105';
 import {createSpaceSky} from './space-sky.js?v=medieval-lounge-40';
 import {createLocalStudentBody} from './live/student-vr-body.js?v=xr-ink-76';
@@ -342,13 +342,18 @@ export function createSpace(container, onState=()=>{}) {
 
   const teacher=createCatTeacher(onState),teacherSpot=new THREE.Group();
   const teacherTarget=new THREE.Vector3();
+  let pointPreview=false;
   let speechCue=null,speechCueElapsed=0,speechCueAudible=false,speechClock=null;
+  let speechActive=false,speechCuePlayed=false,lastSpeechBoundary=-1,speechEndedAt=-Infinity;
   teacherSpot.position.set(-2.55,0,.35);room.add(teacherSpot);
   teacher.group.position.x=0;teacher.group.position.z=0;teacherSpot.add(teacher.group);
   function placeTeacher(seated){
-    teacherSpot.position.set(seated?-2.2:-2.55,0,seated?-1.65:.35);
-    teacherSpot.rotation.y=seated?Math.atan2(seatPosition.x-teacherSpot.position.x,seatPosition.z-teacherSpot.position.z)-.25:0;
-    teacherMarker.position.set(seated?-2.2:-2.6,.104,seated?-1.05:.9);
+    const teaching=mode==='vr'||mode==='classroom';
+    teacher.resetPoint();
+    teacherSpot.position.set(teaching?1.70:-2.55,0,teaching?-2.12:.35);
+    const viewer=seated?seatPosition:teacherTarget.set(.8,1.5,5.4);
+    teacherSpot.rotation.y=teaching?Math.atan2(viewer.x-teacherSpot.position.x,viewer.z-teacherSpot.position.z)-.25:0;
+    teacherMarker.position.set(teaching?1.70:-2.6,.104,teaching?-1.53:.9);
     teacher.setAttention(seated?seatPosition:room.localToWorld(teacherTarget.set(.8,1.5,5.4)));
   }
   function cueTeacherTeaching(cue){
@@ -358,31 +363,63 @@ export function createSpace(container, onState=()=>{}) {
     }else if(cue.kind==='board'&&boardLesson){
       board.localToWorld(teacherTarget.set(boardLesson.visual?1:-1.15,.33,.03));
     }else return;
-    teacher.indicate(teacherTarget,1.48);
+    teacher.indicate(teacherTarget,1.48,cue.kind);
   }
   function playSpeechCue(){
-    if(speechCue?.visual==='proton-transfer'&&boardPlayback?.elapsed<0)boardPlayback.elapsed=0;
+    if(!speechCue||speechCuePlayed)return;
+    if(speechCue.visual==='proton-transfer'&&boardPlayback?.elapsed<0)boardPlayback.elapsed=0;
     cueTeacherTeaching(speechCue);
-    speechCue=null;
+    speechCuePlayed=true;speechCue=null;
+  }
+  function advanceSpeechCue(){
+    if(!speechCue||!speechCueAudible)return;
+    if(lastSpeechBoundary>=0&&lastSpeechBoundary>=speechCue.index){
+      playSpeechCue();return;
+    }
+    const playback=speechClock?.();
+    if(speechClock&&!Number.isFinite(playback?.seconds))return;
+    const position=playback?.seconds??speechCueElapsed;
+    const trigger=Number.isFinite(playback?.duration)&&playback.duration>0
+      ?speechCue.fraction*playback.duration:speechCue.approxSeconds;
+    if(Number.isFinite(trigger)&&position>=Math.max(.10,trigger-.12))playSpeechCue();
+  }
+  function syncSpeechTeaching(teaching){
+    if(speechCuePlayed||mode==='home')return;
+    if(!speechActive){
+      // A board delivered just as a short answer ends still belongs to that answer.
+      if(!teaching||performance.now()-speechEndedAt>1100)return;
+      speechCue=teaching;playSpeechCue();return;
+    }
+    speechCue=teaching;
+    advanceSpeechCue();
+  }
+  function clearSpeechCues(){
+    speechActive=false;speechCue=null;speechCueAudible=false;speechClock=null;speechEndedAt=-Infinity;
   }
   function setTeacherSpeech(event){
-    teacher.setSpeech(event);
+    if(event.type==='start'&&speechActive)return;
+    teacher.setSpeech(event.type==='stop'&&event.completed===false?{...event,type:'interrupt'}:event);
     if(event.type==='start'){
-      speechCue=event.teaching??null;speechCueElapsed=0;speechCueAudible=true;
-      speechClock=event.playbackClock??null;
+      speechActive=true;speechCuePlayed=false;speechEndedAt=-Infinity;lastSpeechBoundary=-1;
+      speechCueElapsed=0;speechCueAudible=true;speechClock=event.playbackClock??null;
+      syncSpeechTeaching(event.teaching??null);
       if(speechCue?.visual==='proton-transfer'&&boardPlayback?.elapsed<0){
         boardPlayback.elapsed=-Math.max(2.25,speechCue.approxSeconds+1.8);
       }
-    }else if(event.type==='boundary'&&speechCue&&speechCueAudible){
-      if(event.charIndex>=Math.max(0,speechCue.index-4))playSpeechCue();
+    }else if(event.type==='boundary'&&speechCueAudible){
+      if(Number.isFinite(event.charIndex))lastSpeechBoundary=event.charIndex;
+      advanceSpeechCue();
     }else if(event.type==='pause')speechCueAudible=false;
-    else if(event.type==='resume')speechCueAudible=true;
+    else if(event.type==='resume'&&speechActive){speechCueAudible=true;advanceSpeechCue();}
     else if(event.type==='stop'||event.type==='interrupt'){
-      speechCue=null;speechCueAudible=false;speechClock=null;
+      const ended=event.type==='stop'&&event.completed===true&&speechActive;
+      if(ended)playSpeechCue();
+      clearSpeechCues();
+      if(ended)speechEndedAt=performance.now();
     }
   }
   function setTeacherLearningState(state){
-    if(state==='listening'||state==='thinking')speechCue=null;
+    if(state==='listening')clearSpeechCues();
     teacher.setLearningState(state);
   }
 
@@ -393,6 +430,11 @@ export function createSpace(container, onState=()=>{}) {
   }
   function pose(){
     const w=container.clientWidth,h=container.clientHeight;
+    if(pointPreview){
+      camera.fov=34;camera.clearViewOffset();camera.updateProjectionMatrix();
+      camera.position.copy(seatPosition);camera.lookAt(1.03,1.42,-1.80);
+      return;
+    }
     const portrait=w<650;
     const compactClassroom=mode==='classroom'&&window.matchMedia('(max-width:600px)').matches;
     // Retain the original teacher framing while rendering live space under the chat.
@@ -432,7 +474,7 @@ export function createSpace(container, onState=()=>{}) {
     seatYaw=desiredSeatYaw;seatPitch=desiredSeatPitch;camera.lookAt(target);
   }
   function alignStudentEyes(){
-    if(mode!=='vr'||xrWalking)return;
+    if(mode!=='vr'||xrWalking||pointPreview)return;
     studentBody.eyePosition(nextSeatPosition);
     if(renderer.xr.isPresenting&&!xrSeatPending){
       rig.position.add(nextSeatPosition).sub(seatPosition);
@@ -575,7 +617,7 @@ export function createSpace(container, onState=()=>{}) {
   });
   function setMode(next){
     if(next===mode){pose();return;}
-    const wasSeated=mode==='vr';mode=next;zoom=1;dragX=dragY=0;
+    const wasSeated=mode==='vr';pointPreview=false;mode=next;zoom=1;dragX=dragY=0;
     hidePress=null;modelHide.reset();
     inkModels.layout(mode==='vr'?boardSurface:null);
     if(mode!=='vr'){pointerInk.clear();mouseInkModel=null;setWritingView(false);}
@@ -583,7 +625,7 @@ export function createSpace(container, onState=()=>{}) {
     studentBody.setVisible(mode==='vr',{tracked:Boolean(session)});
     if(mode==='classroom')studentBody.preload();
     if(wasSeated&&mode!=='vr'&&session)void session.end().catch(()=>{});
-    speechCue=null;placeTeacher(mode==='vr');teacher.setClassroomMode(mode==='classroom'||mode==='vr');
+    clearSpeechCues();placeTeacher(mode==='vr');teacher.setClassroomMode(mode==='classroom'||mode==='vr');
     moleculeStage.group.visible=mode!=='home'&&molecularState.ids.length>0;
     refreshHideTargets();
     container.tabIndex=mode==='vr'||molecularState.ids.length>0&&mode==='classroom'?0:-1;container.setAttribute('role',container.tabIndex===0?'region':'img');
@@ -629,7 +671,9 @@ export function createSpace(container, onState=()=>{}) {
     // Render capped at 40fps outside XR; pause animation work while the tab is hidden.
     if(document.hidden&&!renderer.xr.isPresenting)return;
     if(!renderer.xr.isPresenting && time-frameTime<25)return;frameTime=time;
-    const dt=Math.min((time-lastTime)/1000,.05);lastTime=time;
+    const elapsed=lastTime?(time-lastTime)/1000:0;
+    const dt=Math.min(elapsed,.05);lastTime=time;
+    const gestureDt=elapsed>.5?dt:elapsed;
     const referenceSpace=xrFrame&&renderer.xr.isPresenting?renderer.xr.getReferenceSpace():null;
     if(referenceSpace&&xrSeatPending){
       const viewer=xrFrame.getViewerPose(referenceSpace);
@@ -646,21 +690,17 @@ export function createSpace(container, onState=()=>{}) {
     if(hovered&&!moving&&teacherTime-hoverStarted>.65&&teacherTime-lastLook>7){
       teacher.react('look',pointerX*2);lastLook=teacherTime;hoverStarted=Infinity;
     }
-    if(speechCue&&speechCueAudible){
-      speechCueElapsed+=dt;
-      const playback=speechClock?.();
-      if(Number.isFinite(playback?.duration)&&playback.duration>0){
-        if(playback.seconds>=Math.max(.10,speechCue.fraction*playback.duration-.12))playSpeechCue();
-      }else{
-        const delay=speechCue.openingSeconds??(speechCue.visual?Math.min(8,speechCue.approxSeconds):null);
-        if(delay!==null&&speechCueElapsed>=delay)playSpeechCue();
-      }
+    if(speechActive&&speechCueAudible){
+      speechCueElapsed+=gestureDt;
+      advanceSpeechCue();
     }
     advanceBoardAnimation(dt);
-    teacher.update(dt,{reducedMotion:reduceMotion.matches,xr:mode==='vr'||renderer.xr.isPresenting,time:time/1000});
+    teacher.update(dt,{reducedMotion:reduceMotion.matches,xr:mode==='vr'||renderer.xr.isPresenting,time:time/1000,gestureDt,preview:pointPreview});
     moleculeStage.update(reduceMotion.matches?0:time/1000,dt);
     spaceSky.update(reduceMotion.matches||renderer.xr.isPresenting?0:dt);
-    if(!renderer.xr.isPresenting){
+    if(pointPreview){
+      room.position.y=0;
+    }else if(!renderer.xr.isPresenting){
       const smoothing=reduceMotion.matches?1:1-Math.exp(-dt*(mode==='vr'?9:4));
       if(mode==='vr'){
         seatYaw+=Math.atan2(Math.sin(desiredSeatYaw-seatYaw),Math.cos(desiredSeatYaw-seatYaw))*smoothing;
@@ -778,9 +818,26 @@ export function createSpace(container, onState=()=>{}) {
       openingXR=false;
     }
   }
+  function prepareBoardPointPreview(paint){
+    setMode('vr');
+    pointPreview=true;
+    studentBody.setVisible(false);
+    teacher.preparePointPreview(-.53-teacherSpot.rotation.y-.25);
+    boardCtx.save();try{paint(boardCtx);}finally{boardCtx.restore();}
+    boardTexture.needsUpdate=true;
+    pose();
+  }
+  function seekBoardPointPreview(seconds){
+    if(!pointPreview)return;
+    teacher.seekPointPreview(seconds);
+    teacher.update(0,{preview:true,gestureDt:0,time:seconds});
+    renderer.render(scene,camera);
+  }
   onState('ready');
   teacher.load();
-  return {setMode,setBoard,setLesson,setMolecularScene,resize,greetTeacher:()=>teacher.react('tap'),setTeacherSpeech,setTeacherLearningState,cueTeacherTeaching,
+  return {prepareBoardPointPreview,seekBoardPointPreview,
+    playBoardPointPreview:()=>teacher.playPointPreview(),boardPointPreviewTime:()=>teacher.pointTime,
+    setMode,setBoard,setLesson,setMolecularScene,resize,greetTeacher:()=>teacher.react('tap'),setTeacherSpeech,setTeacherLearningState,cueTeacherTeaching,syncSpeechTeaching,
     clearBoardInk(){xrInk.cancel();pointerInk.clear();localBoard.clear();setWritingView(false);},
     setConversationState(state){conversationState=state;xrConversation?.setState(state);},
     immersiveSupported,enterImmersive,async endImmersive(){if(session)await session.end();}};

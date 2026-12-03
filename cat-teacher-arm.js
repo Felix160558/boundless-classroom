@@ -5,21 +5,25 @@ const smooth = THREE.MathUtils.smootherstep;
 const shoulderPivot = new THREE.Vector3(-.115,.275,.023);
 const elbowPivot = new THREE.Vector3(-.141,.218,.025);
 const wristPivot = new THREE.Vector3(-.149,.162,.032);
+const gazeLead = .18;
+const armRise = .33;
+const armRelease = .62;
 const neutral = { value:0, velocity:0 };
 const restIfTiny = value => value < .00004 ? 0 : value;
 
-function settle(joint,target,dt) {
-  const omega = 2 / .095;
+function settle(joint,target,dt,min=0) {
+  const omega = 2 / .13;
   const decay = Math.exp(-omega * dt);
   const offset = joint.value - target;
   const change = (joint.velocity + omega * offset) * dt;
   joint.velocity = (joint.velocity - omega * change) * decay;
-  joint.value = clamp(target + (offset + change) * decay,0,1);
+  joint.value = clamp(target + (offset + change) * decay,min,1);
   return joint.value;
 }
 
-function gesture(age) {
-  return smooth(age,0,.38) * (1 - smooth(age,.56,1.27));
+function gesture(age,from,gain,duration) {
+  const lift = THREE.MathUtils.lerp(from,gain,smooth(age,gazeLead,gazeLead+armRise));
+  return lift * (1-smooth(age,duration-armRelease,duration));
 }
 
 function localPose(matrix,pivot,angles) {
@@ -91,39 +95,60 @@ export function createTeacherArm(mesh) {
   const shoulder = new THREE.Matrix4(), elbow = new THREE.Matrix4(), wrist = new THREE.Matrix4();
   const angles = new THREE.Euler(0,0,0,'YXZ');
   const shoulderMotion = {...neutral}, elbowMotion = {...neutral}, wristMotion = {...neutral};
-  let elapsed = Infinity, speaking = false;
+  const aimYaw = {...neutral}, aimPitch = {...neutral};
+  let elapsed = Infinity, indication = null;
   let lastShoulder = 0, lastElbow = 0, lastWrist = 0;
+  let lastYaw = 0, lastPitch = 0;
+
+  function indicate({yaw=0,pitch=0,duration=1.2}={}) {
+    indication = {
+      yaw:clamp(yaw/.9,-1,1),
+      pitch:clamp(pitch/.65,-1,1),
+      duration:clamp(duration,1.16,2.6),
+      from:[shoulderMotion.value,elbowMotion.value,wristMotion.value],
+      oldYaw:aimYaw.value,
+      oldPitch:aimPitch.value,
+    };
+    elapsed = 0;
+  }
 
   function setSpeech(event) {
-    if (event.type==='start' && !speaking) {
-      speaking = true;
-      elapsed = 0;
-    } else if (event.type==='stop' || event.type==='pause') {
-      elapsed = Infinity;
-      if (event.type==='stop') speaking = false;
-    } else if (event.type==='resume') {
-      speaking = true;
+    if (event.type==='stop' || event.type==='pause' || event.type==='interrupt') {
+      indication = null;
     }
   }
 
   function update(dt,{reducedMotion=false,xr=false}={}) {
     elapsed += dt;
-    const gain = reducedMotion ? 0 : xr ? .72 : 1;
-    const lift = restIfTiny(settle(shoulderMotion,gain*gesture(elapsed),dt));
-    const reach = restIfTiny(settle(elbowMotion,gain*gesture(elapsed-.046),dt));
-    const offer = restIfTiny(settle(wristMotion,gain*gesture(elapsed-.093),dt));
-    const change = Math.abs(lift-lastShoulder)+Math.abs(reach-lastElbow)+Math.abs(offer-lastWrist);
+    if (indication && elapsed>=indication.duration+.093) indication=null;
+    const gain = reducedMotion ? 0 : xr ? .66 : .86;
+    const target = (index,lag) => indication&&gain ? gesture(elapsed-lag,indication.from[index],gain,indication.duration) : 0;
+    const lift = restIfTiny(settle(shoulderMotion,target(0,0),dt));
+    const reach = restIfTiny(settle(elbowMotion,target(1,.046),dt));
+    const offer = restIfTiny(settle(wristMotion,target(2,.093),dt));
+    const hasLooked = elapsed>=gazeLead;
+    const yaw = settle(aimYaw,indication ? (hasLooked ? indication.yaw : indication.oldYaw) : 0,dt,-1);
+    const pitch = settle(aimPitch,indication ? (hasLooked ? indication.pitch : indication.oldPitch) : 0,dt,-1);
+    const change = Math.abs(lift-lastShoulder)+Math.abs(reach-lastElbow)+Math.abs(offer-lastWrist)
+      +(lift+reach+offer)*(Math.abs(yaw-lastYaw)+Math.abs(pitch-lastPitch));
     if (change===0 || change<.00007 && lift+reach+offer>0) return;
     lastShoulder = lift;
     lastElbow = reach;
     lastWrist = offer;
+    lastYaw = yaw;
+    lastPitch = pitch;
 
-    // The elbow follows the shoulder, and the paw follows the elbow. A slight
-    // inward roll at the crest reads as an invitation toward the board.
-    const a = localPose(shoulder,shoulderPivot,angles.set(-.110*lastShoulder,.025*lastShoulder,-.108*lastShoulder)).elements;
+    // A small forearm turn suggests direction while the paw stays within its reach.
+    const a = localPose(shoulder,shoulderPivot,angles.set(
+      (-.110+.035*pitch)*lift,.025*lift,(-.108+.075*yaw)*lift,
+    )).elements;
     a[13] += .005*lastShoulder;
-    const b = localPose(elbow,elbowPivot,angles.set(-.263*lastElbow,.065*lastElbow,.120*lastElbow)).premultiply(shoulder).elements;
-    const c = localPose(wrist,wristPivot,angles.set(-.070*lastWrist,.125*lastWrist,.235*lastWrist)).premultiply(elbow).elements;
+    const b = localPose(elbow,elbowPivot,angles.set(
+      (-.263+.076*pitch)*reach,.065*reach,(.120+.10*yaw)*reach,
+    )).premultiply(shoulder).elements;
+    const c = localPose(wrist,wristPivot,angles.set(
+      -.070*offer,(.125+.10*yaw)*offer,(.235+.12*yaw)*offer,
+    )).premultiply(elbow).elements;
 
     for (const vertex of vertices) {
       const {offset,x,y,z,nx,ny,nz,shoulderWeight:s,elbowWeight:e,wristWeight:w,bodyWeight:h} = vertex;
@@ -146,5 +171,5 @@ export function createTeacherArm(mesh) {
     normal.needsUpdate = true;
   }
 
-  return {setSpeech,update};
+  return {indicate,setSpeech,update};
 }

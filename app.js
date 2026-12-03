@@ -7,7 +7,7 @@ import {renderTeacherReply,lessonNotes} from './teacher-content.js?v=chemboard-l
 import {createAttachments,appendAttachmentImages} from './attachments.js?v=quiet-input-33';
 import {avatarPreference} from './live/avatar-preference.js?v=frog-seat-61';
 import {createVRVoiceCapture} from './vr-voice-capture.js?v=chemboard-library-103';
-import {teachingCue} from './teacher-teaching.js?v=chemboard-library-103';
+import {teachingCue} from './teacher-teaching.js?v=board-point-106';
 
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)];
 // Let the local model preview exercise the real playback lifecycle with scripted lessons.
@@ -772,12 +772,20 @@ async function runTurn(turn,retry=false,displayQuestion=turn.message,{talk=null,
   // checked by speak() only when needed, without a competing per-turn probe.
   let replyConnection=teacher.token;
   const signal=activeReply.signal;
-  let narrated=false,replyItem=null,earlyText='',deliveryUncertain=false;
+  let narrated=false,replyItem=null,earlyText='',deliveryUncertain=false,narrationGeneration=null;
   const narrationAllowed=()=>!signal.aborted&&(talk?vrTalk===talk&&vrViewActive():currentMode==='classroom'&&voice&&!document.hidden);
   const startNarration=(text,teaching)=>{
     if(narrated||!narrationAllowed())return;
     narrated=true;
     startTurnNarration(text,talk,teaching);
+    narrationGeneration=readAloudGeneration;
+  };
+  const syncNarrationCue=teaching=>{
+    if(!narrated||narrationGeneration!==readAloudGeneration||!narrationAllowed()||talk?.followUp||studentVoice.vr||studentVoice.classroom)return;
+    // Audio may still be preparing, already speaking, or waiting for permission.
+    speechTeaching=teaching;
+    if(talk?.narration)talk.narration.teaching=teaching;
+    space?.syncSpeechTeaching(teaching);
   };
   const onRetry=({code})=>{
     if(signal.aborted)return;
@@ -793,7 +801,7 @@ async function runTurn(turn,retry=false,displayQuestion=turn.message,{talk=null,
         earlyText=text;typing.remove();
         replyItem=addMessage(teacherLabel(),text,false,true);
         if(talk)talk.lastSpoken={question:displayQuestion.slice(0,240),answer:text.slice(0,600)};
-        startNarration(text,teachingCue(text,{ids:molecularScene.ids,modelShown}));
+        startNarration(text,null); // The board and model selection arrive with the final event.
       }};
       let result;
       try{result=await teacher.send(turn,options);}
@@ -822,12 +830,13 @@ async function runTurn(turn,retry=false,displayQuestion=turn.message,{talk=null,
     else if(earlyText!==answer)renderTeacherReply(replyItem.querySelector('.bubble'),answer);
     addModelSuggestions(replyItem,answer);
     if(notes)lessonBoards.set(turn.topic,notes);else lessonBoards.delete(turn.topic);
-    const teaching=teachingCue(answer,{ids:molecularScene.ids,board:Boolean(notes),boardVisual:notes?.visual?.kind,modelShown});
+    const teaching=teachingCue(narrated?earlyText:answer,{ids:molecularScene.ids,board:Boolean(notes),notes,modelShown});
     syncBoard({waitForNarration:Boolean(!narrated&&teaching?.visual&&narrationAllowed())});
     learningRest='settled';
     // One acknowledgement for the completed answer, never a tap/wink per reply.
     if((talk?vrViewActive():currentMode!=='home'&&!document.hidden)&&!connectDialog.open)setTeacherLearningState('responding');
-    if(narrationAllowed())startNarration(answer,teaching);
+    if(narrated)syncNarrationCue(teaching);
+    else if(narrationAllowed())startNarration(answer,teaching);
     else if(!talk&&!narrated&&currentMode==='classroom')space?.cueTeacherTeaching(teaching);
   }catch(error){
     learningRest='idle';
@@ -836,6 +845,7 @@ async function runTurn(turn,retry=false,displayQuestion=turn.message,{talk=null,
       // The spoken answer was already received. A subsequent board failure
       // should never replay speech or take the student out of the conversation.
       typing.remove();
+      syncNarrationCue(teachingCue(earlyText,{ids:molecularScene.ids,modelShown}));
       if(!talk||!vrViewActive())toast('回答已收到，白板暂未同步。');
       return;
     }
@@ -971,7 +981,7 @@ function fallback(message){
 const sceneStartupTimer=setTimeout(()=>{
   if(!space)fallback('三维教室资源载入较慢，可刷新重试。仍可使用文字课堂和真人教室。');
 },45000);
-import('./space-scene.js?v=folio-ready-105').then(async({createSpace})=>{
+import('./space-scene.js?v=board-point-106').then(async({createSpace})=>{
   clearTimeout(sceneStartupTimer);
   space=createSpace($('#universe'),(state,detail)=>{
     if(state==='ready'){
@@ -1020,6 +1030,8 @@ import('./space-scene.js?v=folio-ready-105').then(async({createSpace})=>{
       $('#xr-status').textContent='课桌座位视角，拖动或方向键环视。';
     }
   });
+  teacherLearningState=null;
+  updateMode(); // Establish room and board before restoring an already-audible take.
   if(readAloud&&readAloud.phase!=='queued'){
     setTeacherSpeech('start',{text:readAloud.text});
     setTeacherSpeech('boundary',{charIndex:readAloud.charIndex,charLength:readAloud.charLength});
@@ -1030,8 +1042,7 @@ import('./space-scene.js?v=folio-ready-105').then(async({createSpace})=>{
     setTeacherSpeech('start',{text:audioTake.text,playbackClock:cloudVoice.playbackClock,audioLevel:cloudVoice.playbackEnvelope});
     if(audioTake.phase==='paused')setTeacherSpeech('pause');
   }
-  teacherLearningState=null; // Replay the current semantic state after a late scene load.
-  updateMode();xrSupported=await space.immersiveSupported();
+  xrSupported=await space.immersiveSupported();
   if(xrSupported){$('#immersive-btn').textContent='进入头显 ↗';$('#xr-status').textContent='课桌座位视角，设备支持实验性单人头显入口。';}
 }).catch(()=>{clearTimeout(sceneStartupTimer);fallback('三维教室暂未载入，请刷新重试。仍可使用文字课堂和真人教室。');});
 
