@@ -1,10 +1,10 @@
 import * as THREE from '../three.module.min.js';
 import {createSpaceSky} from '../space-sky.js?v=medieval-lounge-40';
 import {BOARD_DEPTH, createStationCabin} from './station-cabin.js?v=folio-ready-105';
-import {createCastleLounge} from './castle-lounge.js?v=folio-ready-105';
+import {createCastleLounge} from './castle-lounge.js?v=stone-folio-107';
 import {createLoungeBookFlight} from './lounge-book-flight.js?v=fortune-leaf-95';
 import {createLoungeStarTouch} from './lounge-star-touch.js?v=summoned-book-91';
-import {createFortuneReading} from './fortune-reading.js?v=folio-ready-105';
+import {createFortuneReading} from './fortune-reading.js?v=stone-folio-107';
 import {createLoungeMirror} from './lounge-mirror.js?v=lounge-craft-88';
 import {createLoungeMirrorAvatar} from './lounge-mirror-avatar.js?v=lounge-craft-88';
 

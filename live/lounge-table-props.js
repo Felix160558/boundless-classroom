@@ -1,3 +1,5 @@
+import {createFilmEdges,stoneFunctions} from './fortune-film-edges.js?v=stone-folio-107';
+
 // The two portable objects are built at hand scale. Both origins sit on their resting surfaces.
 export function createLoungeTableProps(THREE, table, surfaceY) {
   const material = (color, options = {}) => new THREE.MeshStandardMaterial({color, roughness: .8, ...options});
@@ -228,6 +230,7 @@ export function createLoungeTableProps(THREE, table, surfaceY) {
     fortuneDecodeVideo:{value:false},
     fortuneSidesOnly:{value:false}
   };
+  const filmEdges=createFilmEdges(THREE);
   const leafAspect=leafWidth/leafDepth;
   // Negative bounds disable the ink. Otherwise the lit interval lies within 0–1.
   function setFortuneLoadRange(start=-1,end=-1){
@@ -254,9 +257,12 @@ export function createLoungeTableProps(THREE, table, surfaceY) {
     // needs an explicit transfer in the shader, as in Three's map_fragment.
     filmInk.fortuneDecodeVideo.value=Boolean(texture.isVideoTexture&&texture.colorSpace===THREE.SRGBColorSpace);
   }
-  skyPrint.customProgramCacheKey=()=>'fortune-starlight-and-film-v4';
+  skyPrint.customProgramCacheKey=()=>'fortune-starlight-and-stone-v5';
+  skyPrint.onBeforeRender=()=>{
+    if(filmInk.fortuneStrength.value>0)filmEdges.update(filmInk.fortuneFrame.value);
+  };
   skyPrint.onBeforeCompile=shader=>{
-    Object.assign(shader.uniforms,filmInk);
+    Object.assign(shader.uniforms,filmInk,filmEdges.uniforms);
     shader.fragmentShader=shader.fragmentShader.replace('#include <map_pars_fragment>',`
       #include <map_pars_fragment>
       uniform sampler2D fortuneFrame;
@@ -265,6 +271,7 @@ export function createLoungeTableProps(THREE, table, surfaceY) {
       uniform vec2 fortuneLoadRange;
       uniform bool fortuneDecodeVideo;
       uniform bool fortuneSidesOnly;
+      ${stoneFunctions}
       vec3 fortuneEdgeSample(bool side, float edge, float inset, float along) {
         float crossAxis = mix(inset, 1.0-inset, edge);
         vec2 at = side ? vec2(crossAxis,along) : vec2(along,crossAxis);
@@ -303,13 +310,34 @@ export function createLoungeTableProps(THREE, table, surfaceY) {
           float distanceIntoMargin = clamp(beyond/margin,0.0,1.0);
           vec3 printColor;
           if (beyond > 0.0) {
-            printColor = fortuneWash(side,step(.5,across),along,distanceIntoMargin);
+            float edge = step(.5,across);
+            if (side && stoneWeight >= 1.) {
+              printColor = windClip ? vec3(0.) : fortuneEdgeSample(true,edge,0.,along);
+            } else {
+              printColor = fortuneWash(side,edge,along,distanceIntoMargin);
+            }
           } else {
             printColor = texture2D(fortuneFrame,frameUv).rgb;
           }
           if (fortuneDecodeVideo) {
             printColor = mix(pow(printColor*.9478672986+vec3(.0521327014),vec3(2.4)),
                              printColor*.0773993808,vec3(lessThanEqual(printColor,vec3(.04045))));
+          }
+          if (stoneWeight > 0. && side && beyond > 0.) {
+            float edge = step(.5,across);
+            if (windClip) {
+              printColor = mix(printColor,windPageEdge(vMapUv,frameUv,edge,distanceIntoMargin),stoneWeight);
+            } else {
+              vec3 seam = printColor;
+              if (stoneWeight < 1.) {
+                seam = fortuneEdgeSample(true,edge,0.,along);
+                if (fortuneDecodeVideo) {
+                  seam = mix(pow(seam*.9478672986+vec3(.0521327014),vec3(2.4)),
+                             seam*.0773993808,vec3(lessThanEqual(seam,vec3(.04045))));
+                }
+              }
+              printColor = mix(printColor,extendedStone(vMapUv,edge,along,distanceIntoMargin,seam),stoneWeight);
+            }
           }
           // Subtle light and shade from the real sheet keep the original
           // pigments readable under the warm hearth light and in both XR eyes.
@@ -398,6 +426,7 @@ export function createLoungeTableProps(THREE, table, surfaceY) {
   }
   let spreadTask=null;
   function prepareFortuneSpreadArt(){
+    void filmEdges.prepare();
     if(!spreadTask){
       const paint=async (side,name)=>{
         if(printedPages.has(side))return true;
@@ -597,7 +626,7 @@ export function createLoungeTableProps(THREE, table, surfaceY) {
     return true;
   }
   return {
-    book,cup,prepareFortuneArt,prepareFortuneSpreadArt,setFortuneFilm,setFortuneLoadRange,fortuneCompass:bearing,
+    book,cup,prepareFortuneArt,prepareFortuneSpreadArt,prepareFilmEdges:filmEdges.prepare,setFortuneFilm,setFortuneLoadRange,fortuneCompass:bearing,
     // Sample the settled sky face of the first turned sheet in book space.
     // Its fore-edge and gutter retain the real binding curvature under the film.
     fortuneVersoPoint(u,v,out){

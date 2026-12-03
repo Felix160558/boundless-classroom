@@ -1,3 +1,4 @@
+import {bindFortuneFilm} from './fortune-film-edges.js?v=stone-folio-107';
 import {createFortunePlayback} from './fortune-media.js?v=folio-ready-105';
 import {prepareNextFortune,takePreparedDraw} from './fortune-preload.js?v=folio-ready-105';
 import {createFortuneSpread} from './fortune-spread.js?v=folio-ready-105';
@@ -182,6 +183,7 @@ export function createFortuneReading(THREE,props,requestFrame) {
       player.prepare(result,url);
       filmTexture=new THREE.VideoTexture(player.video);
       filmTexture.colorSpace=THREE.SRGBColorSpace;
+      bindFortuneFilm(filmTexture,result);
       art.setVideo(filmTexture,result.aspect);
       if(!visible)return;
       if(phase==='loading')void player.play();
